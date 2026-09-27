@@ -1,0 +1,54 @@
+cabal-version:      2.4
+name:               osgt-tournament
+version:            0.1.0.0
+synopsis:           Core interpreter for an open-source game theory tournament
+description:        A provisional strategy API and fixed-depth simulation core
+                     for the SPAR open-source game theory tournament.
+category:           Game
+build-type:         Simple
+license:            NONE
+maintainer:         SPAR project maintainers
+
+source-repository head
+  type:             git
+  location:         https://github.com/BorelConstruction/osgt-tournament.git
+
+common common-settings
+  default-language: Haskell2010
+  ghc-options:      -Wall
+  build-depends:    base >=4.12 && <5
+
+-- Named sublibraries are private by default. Only trusted components in this
+-- package depend on this one; external strategy packages use the public library.
+library runner-internal
+  import:           common-settings
+  hs-source-dirs:   core
+  exposed-modules:
+      Game
+      Randomness
+      Simulation
+      Strategy
+
+library
+  import:           common-settings
+  hs-source-dirs:   api
+  exposed-modules:  GameAPI
+  build-depends:    runner-internal
+
+executable osgt-example
+  import:           common-settings
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  other-modules:    ExampleStrategies
+  build-depends:
+      osgt-tournament
+    , runner-internal
+
+test-suite core-tests
+  import:           common-settings
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          Main.hs
+  build-depends:
+      osgt-tournament
+    , runner-internal
