@@ -1,12 +1,15 @@
+{-# LANGUAGE Safe #-}
+
 module GameAPI
   ( Action (..)
   , Bot
-  , Plan
+  , StrategyM
   , bot
-  , finish
   , coin
   , simulate
   ) where
 
 import Game (Action (..))
-import Strategy (Bot, Plan, bot, coin, finish, simulate)
+import Randomness (coin)
+import Simulation (simulate)
+import Strategy (Bot, StrategyM, bot)

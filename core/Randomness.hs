@@ -1,12 +1,16 @@
+{-# LANGUAGE Safe #-}
+
 module Randomness
   ( Generator
   , seedGenerator
   , sampleBernoulli
+  , coin
   ) where
 
 import Data.Bits (shiftR, xor)
 import Data.Ratio (denominator, numerator)
 import Data.Word (Word64)
+import Strategy (Env (runCoinOperation), StrategyM (HiddenM))
 
 -- | Runner-owned state for a stable SplitMix64 stream.
 newtype Generator = Generator Word64
@@ -14,6 +18,14 @@ newtype Generator = Generator Word64
 
 seedGenerator :: Word64 -> Generator
 seedGenerator = Generator
+
+-- | Draw from the runtime-owned random stream when this computation executes.
+-- Constructing or capturing the operation does not capture an execution
+-- context.
+coin :: Rational -> StrategyM Bool
+coin probability =
+  HiddenM $ \environment ->
+    runCoinOperation environment probability
 
 -- | Sample a Bernoulli distribution without converting the probability to a
 -- floating-point number. Probabilities outside @[0, 1]@ are runner errors.

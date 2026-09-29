@@ -1,32 +1,50 @@
+{-# LANGUAGE Safe #-}
+
 module Strategy
   ( Bot (..)
-  , Plan (..)
+  , StrategyM (..)
+  , Env (..)
   , bot
-  , finish
-  , coin
-  , simulate
   ) where
 
 import Game (Action)
 
--- | A bot builds a plan after receiving an opaque opponent.
-data Bot = Bot (Bot -> Plan)
+-- | A submitted bot is an ordinary function from an opaque opponent to a
+-- strategy computation. The constructor is exposed only from the private
+-- runner library; 'GameAPI' exports 'Bot' abstractly.
+data Bot = HiddenBot (Bot -> StrategyM Action)
 
--- | Requests made by a bot. Callbacks construct the rest of the plan once the
--- trusted interpreter supplies an operation's result.
-data Plan
-  = Return Action
-  | Coin Rational (Bool -> Plan)
-  | Simulate Bot Bot (Maybe Action -> Plan)
+-- | A strategy computation runs against the context supplied by the trusted
+-- runtime. Its constructor is not available through the submission API.
+newtype StrategyM a = HiddenM (Env -> IO a)
 
-bot :: (Bot -> Plan) -> Bot
-bot = Bot
+-- | Private execution context. Simulation depth is immutable for an execution
+-- frame, while the runner-provided coin handler owns the threaded generator.
+data Env = Env
+  { remainingSimulationDepth :: !Int
+  , runCoinOperation :: Rational -> IO Bool
+  }
 
-finish :: Action -> Plan
-finish = Return
+instance Functor StrategyM where
+  fmap transform (HiddenM action) =
+    HiddenM $ \environment ->
+      fmap transform (action environment)
 
-coin :: Rational -> (Bool -> Plan) -> Plan
-coin = Coin
+instance Applicative StrategyM where
+  pure value = HiddenM $ \_ -> pure value
+  HiddenM makeFunction <*> HiddenM makeArgument =
+    HiddenM $ \environment -> do
+      function <- makeFunction environment
+      argument <- makeArgument environment
+      pure (function argument)
 
-simulate :: Bot -> Bot -> (Maybe Action -> Plan) -> Plan
-simulate = Simulate
+instance Monad StrategyM where
+  HiddenM action >>= continue =
+    HiddenM $ \environment -> do
+      value <- action environment
+      case continue value of
+        HiddenM nextAction -> nextAction environment
+
+-- | Construct a bot without exposing its representation to submissions.
+bot :: (Bot -> StrategyM Action) -> Bot
+bot = HiddenBot

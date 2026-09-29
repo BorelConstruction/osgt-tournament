@@ -5,6 +5,11 @@ import Control.Monad (unless)
 import Data.Ratio ((%))
 import Game (payoff)
 import GameAPI
+import Match
+  ( MatchConfig (..)
+  , MatchResult (..)
+  , runMatch
+  )
 import Randomness (Generator, sampleBernoulli, seedGenerator)
 import Simulation (runBot)
 
@@ -16,26 +21,29 @@ main = do
   testMutualSimulation
   testCounterfactualIsSupplied
   testCallerDepthRestoration
+  testCapturedOperationUsesCurrentDepth
   testSeedReproducibility
   testChildRandomnessIsThreaded
   testLargeRationalProbability
   testEndpointProbabilities
   testInvalidInputs
   testFinalActionIsEvaluated
+  testMatchUsesTopLevelActions
+  testMatchPropagatesFailures
   putStrLn "All core tests passed."
 
 alwaysCooperate :: Bot
-alwaysCooperate = bot (const (finish C))
+alwaysCooperate = bot (const (pure C))
 
 alwaysDefect :: Bot
-alwaysDefect = bot (const (finish D))
+alwaysDefect = bot (const (pure D))
 
 copySimulatedOpponent :: Bot
-copySimulatedOpponent = bot $ \opponent ->
-  simulate opponent copySimulatedOpponent $ \result ->
-    case result of
-      Nothing -> finish C
-      Just action -> finish action
+copySimulatedOpponent = bot $ \opponent -> do
+  result <- simulate opponent copySimulatedOpponent
+  case result of
+    Nothing -> pure C
+    Just action -> pure action
 
 testPayoffs :: IO ()
 testPayoffs = do
@@ -83,6 +91,14 @@ testCallerDepthRestoration = do
   atOne <- runAction 1 2 sequentialSimulator alwaysCooperate
   assertEqual "sequential simulations are both cut off at depth zero" D atZero
   assertEqual "caller depth is restored after a child" C atOne
+
+testCapturedOperationUsesCurrentDepth :: IO ()
+testCapturedOperationUsesCurrentDepth = do
+  action <- runAction 2 3 contextCaptureProbe runsCounterfactual
+  assertEqual
+    "a captured operation uses the nested bot's current depth"
+    C
+    action
 
 testSeedReproducibility :: IO ()
 testSeedReproducibility = do
@@ -149,59 +165,117 @@ testFinalActionIsEvaluated =
     _ <- runBot 0 (seedGenerator 0) invalidAction alwaysDefect
     pure ()
 
+testMatchUsesTopLevelActions :: IO ()
+testMatchUsesTopLevelActions = do
+  result <- runMatch matchConfig simulateThenCooperate alwaysDefect
+  assertEqual
+    "match returns both top-level actions"
+    (C, D)
+    (matchActionA result, matchActionB result)
+  assertEqual
+    "match calculates payoffs from only the top-level actions"
+    (0, 5)
+    (matchPayoffA result, matchPayoffB result)
+
+testMatchPropagatesFailures :: IO ()
+testMatchPropagatesFailures = do
+  assertThrows "a failure from bot A propagates from the match" $ do
+    _ <- runMatch matchConfig invalidAction alwaysCooperate
+    pure ()
+  assertThrows "a failure from bot B propagates from the match" $ do
+    _ <- runMatch matchConfig alwaysCooperate invalidAction
+    pure ()
+
+matchConfig :: MatchConfig
+matchConfig =
+  MatchConfig
+    { matchSimulationDepth = 1
+    , matchSeedA = 20260926
+    , matchSeedB = 20260927
+    }
+
 sequentialSimulator :: Bot
-sequentialSimulator = bot $ \_ ->
-  simulate alwaysCooperate alwaysDefect $ \firstResult ->
-    simulate alwaysDefect alwaysCooperate $ \secondResult ->
-      if firstResult == Just C && secondResult == Just D
-        then finish C
-        else finish D
+sequentialSimulator = bot $ \_ -> do
+  firstResult <- simulate alwaysCooperate alwaysDefect
+  secondResult <- simulate alwaysDefect alwaysCooperate
+  if firstResult == Just C && secondResult == Just D
+    then pure C
+    else pure D
 
 counterfactualProbe :: Bot
-counterfactualProbe = bot $ \_ ->
-  simulate counterfactualSensitiveTarget alwaysDefect $ \result ->
-    finish (if result == Just D then C else D)
+counterfactualProbe = bot $ \_ -> do
+  result <- simulate counterfactualSensitiveTarget alwaysDefect
+  pure (if result == Just D then C else D)
 
 counterfactualSensitiveTarget :: Bot
-counterfactualSensitiveTarget = bot $ \opponent ->
-  simulate opponent alwaysCooperate $ \result ->
-    case result of
-      Nothing -> finish C
-      Just action -> finish action
+counterfactualSensitiveTarget = bot $ \opponent -> do
+  result <- simulate opponent alwaysCooperate
+  case result of
+    Nothing -> pure C
+    Just action -> pure action
+
+contextCaptureProbe :: Bot
+contextCaptureProbe = bot $ \opponent -> do
+  let capturedOperation :: StrategyM (Maybe Action)
+      capturedOperation = simulate alwaysDefect alwaysCooperate
+      counterfactual = bot $ \_ -> do
+        nestedResult <- capturedOperation
+        pure $ case nestedResult of
+          Nothing -> C
+          Just _ -> D
+  observed <- simulate opponent counterfactual
+  pure (if observed == Just C then C else D)
+
+runsCounterfactual :: Bot
+runsCounterfactual = bot $ \counterfactual -> do
+  observed <- simulate counterfactual alwaysCooperate
+  case observed of
+    Nothing -> pure D
+    Just action -> pure action
 
 oneThirdCooperator :: Bot
-oneThirdCooperator = bot $ \_ ->
-  coin (1 % 3) $ \cooperate ->
-    finish (if cooperate then C else D)
+oneThirdCooperator = bot $ \_ -> do
+  cooperate <- coin (1 % 3)
+  pure (if cooperate then C else D)
 
 simulateCoinThenFlipAgain :: Bot
-simulateCoinThenFlipAgain = bot $ \_ ->
-  simulate oneThirdCooperator alwaysCooperate $ \_ ->
-    coin (1 % 3) $ \cooperate ->
-      finish (if cooperate then C else D)
+simulateCoinThenFlipAgain = bot $ \_ -> do
+  _ <- simulate oneThirdCooperator alwaysCooperate
+  cooperate <- coin (1 % 3)
+  pure (if cooperate then C else D)
 
 neverCooperate :: Bot
-neverCooperate = bot $ \_ ->
-  coin 0 $ \cooperate ->
-    finish (if cooperate then C else D)
+neverCooperate = bot $ \_ -> do
+  cooperate <- coin 0
+  pure (if cooperate then C else D)
 
 randomlyAlwaysCooperate :: Bot
-randomlyAlwaysCooperate = bot $ \_ ->
-  coin 1 $ \cooperate ->
-    finish (if cooperate then C else D)
+randomlyAlwaysCooperate = bot $ \_ -> do
+  cooperate <- coin 1
+  pure (if cooperate then C else D)
 
 invalidCoin :: Bot
-invalidCoin = bot $ \_ -> coin (3 % 2) (const (finish C))
+invalidCoin = bot $ \_ -> do
+  _ <- coin (3 % 2)
+  pure C
 
 negativeCoin :: Bot
-negativeCoin = bot $ \_ -> coin ((-1) % 2) (const (finish C))
+negativeCoin = bot $ \_ -> do
+  _ <- coin ((-1) % 2)
+  pure C
 
 invalidAction :: Bot
-invalidAction = bot $ \_ -> finish (error "invalid final action")
+invalidAction = bot $ \_ -> pure (error "invalid final action")
 
 ignoreFailedChild :: Bot
-ignoreFailedChild = bot $ \_ ->
-  simulate invalidAction alwaysCooperate (const (finish C))
+ignoreFailedChild = bot $ \_ -> do
+  _ <- simulate invalidAction alwaysCooperate
+  pure C
+
+simulateThenCooperate :: Bot
+simulateThenCooperate = bot $ \_ -> do
+  _ <- simulate alwaysDefect alwaysCooperate
+  pure C
 
 runAction :: Int -> Integer -> Bot -> Bot -> IO Action
 runAction depth seed target opponent = do

@@ -1,8 +1,8 @@
 cabal-version:      2.4
 name:               osgt-tournament
 version:            0.1.0.0
-synopsis:           Core interpreter for an open-source game theory tournament
-description:        A provisional strategy API and fixed-depth simulation core
+synopsis:           Core runtime for an open-source game theory tournament
+description:        A provisional direct strategy API and fixed-depth simulation core
                      for the SPAR open-source game theory tournament.
 category:           Game
 build-type:         Simple
@@ -25,6 +25,7 @@ library runner-internal
   hs-source-dirs:   core
   exposed-modules:
       Game
+      Match
       Randomness
       Simulation
       Strategy
@@ -35,13 +36,24 @@ library
   exposed-modules:  GameAPI
   build-depends:    runner-internal
 
+-- These example submissions are compiled as Safe Haskell and can depend only
+-- on the public API library. The trusted executable links their exported Bot
+-- values to runner-internal separately.
+library example-submissions
+  import:           common-settings
+  hs-source-dirs:   submissions
+  exposed-modules:
+      SubmissionA
+      SubmissionB
+  default-extensions: Safe
+  build-depends:    osgt-tournament
+
 executable osgt-example
   import:           common-settings
   hs-source-dirs:   app
   main-is:          Main.hs
-  other-modules:    ExampleStrategies
   build-depends:
-      osgt-tournament
+      example-submissions
     , runner-internal
 
 test-suite core-tests

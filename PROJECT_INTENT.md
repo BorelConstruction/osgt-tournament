@@ -103,6 +103,27 @@ These questions organize the upcoming design work; they do not choose answers.
 The presence of a method in the reading list does not establish that method as
 the tournament's execution semantics.
 
+## Provisional implementation decisions
+
+The current tournament core uses an abstract `Bot` whose submitted strategy is
+an ordinary Haskell function returning an abstract `StrategyM Action`.
+`StrategyM` operations execute directly in a trusted runtime context; there is
+no public instruction tree or separate plan interpreter. The approved public
+operations are documented in `README.md`.
+
+The existing experimental semantics remain provisional: nested simulation is
+limited by a fixed non-negative depth, a child receives one less depth while
+its caller later resumes at its original depth, and one runner-owned SplitMix64
+stream is threaded depth-first through a top-level execution. Runtime failures
+propagate rather than becoming actions or scores. A match gives its two
+top-level executions independently configured seeds and calculates payoffs
+only from their returned actions.
+
+Example submissions are compiled in Safe Haskell mode in a component that can
+depend only on the public API. This demonstrates the intended compile-and-link
+boundary, but controlled admission, hostile-code sandboxing, and general
+CPU, memory, and wall-clock limits are still unimplemented research decisions.
+
 ## Analysis questions
 
 The report should investigate why particular strategies succeed and identify
