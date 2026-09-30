@@ -1,6 +1,6 @@
 module Main (main) where
 
-import Control.Exception (SomeException, catch)
+import Control.Exception (SomeException, catch, evaluate)
 import Control.Monad (unless)
 import Data.Ratio ((%))
 import Game (payoff)
@@ -10,7 +10,7 @@ import Match
   , MatchResult (..)
   , runMatch
   )
-import Randomness (Generator, sampleBernoulli, seedGenerator)
+import Randomness (Generator, sampleBernoulli, sampleGeometric, seedGenerator)
 import Simulation (runBot)
 
 main :: IO ()
@@ -26,9 +26,17 @@ main = do
   testChildRandomnessIsThreaded
   testLargeRationalProbability
   testEndpointProbabilities
+  testGeometricEndpoint
+  testGeometricKnownSample
+  testInvalidGeometricParameters
   testInvalidInputs
   testFinalActionIsEvaluated
   testMatchUsesTopLevelActions
+  testMatchSamplesOneSharedDepth
+  testMatchRecordsSampledDepth
+  testMatchUsesDepthConfiguration
+  testMatchDepthRandomnessIsIndependent
+  testMatchReproducibility
   testMatchPropagatesFailures
   putStrLn "All core tests passed."
 
@@ -47,9 +55,9 @@ copySimulatedOpponent = bot $ \opponent -> do
 
 testPayoffs :: IO ()
 testPayoffs = do
-  assertEqual "C/C payoff" (3, 3) (payoff C C)
-  assertEqual "C/D payoff" (0, 5) (payoff C D)
-  assertEqual "D/C payoff" (5, 0) (payoff D C)
+  assertEqual "C/C payoff" (2, 2) (payoff C C)
+  assertEqual "C/D payoff" (0, 3) (payoff C D)
+  assertEqual "D/C payoff" (3, 0) (payoff D C)
   assertEqual "D/D payoff" (1, 1) (payoff D D)
 
 testDepthCutoff :: IO ()
@@ -147,6 +155,36 @@ testEndpointProbabilities = do
   assertEqual "probability zero is exact and does not advance state" (D, initialGenerator) neverResult
   assertEqual "probability one is exact and does not advance state" (C, initialGenerator) alwaysResult
 
+testGeometricEndpoint :: IO ()
+testGeometricEndpoint = do
+  let initialGenerator = seedGenerator 99
+  assertEqual
+    "geometric stop probability one produces depth zero without advancing state"
+    (0, initialGenerator)
+    (sampleGeometric 1 initialGenerator)
+
+testGeometricKnownSample :: IO ()
+testGeometricKnownSample = do
+  let initialGenerator = seedGenerator 42
+      (_, afterFirstFailure) = sampleBernoulli (1 % 3) initialGenerator
+      (_, afterSecondFailure) = sampleBernoulli (1 % 3) afterFirstFailure
+      (_, afterSuccess) = sampleBernoulli (1 % 3) afterSecondFailure
+  assertEqual
+    "geometric sampling counts failures and returns the generator after success"
+    (2, afterSuccess)
+    (sampleGeometric (1 % 3) initialGenerator)
+
+testInvalidGeometricParameters :: IO ()
+testInvalidGeometricParameters = do
+  assertGeometricThrows "zero geometric stop probability is rejected" 0
+  assertGeometricThrows "negative geometric stop probability is rejected" ((-1) % 2)
+  assertGeometricThrows "geometric stop probability above one is rejected" (3 % 2)
+  where
+    assertGeometricThrows label probability =
+      assertThrows label $ do
+        _ <- evaluate (fst (sampleGeometric probability (seedGenerator 0)))
+        pure ()
+
 testInvalidInputs :: IO ()
 testInvalidInputs = do
   assertThrows "negative simulation depth is rejected" $ do
@@ -174,8 +212,69 @@ testMatchUsesTopLevelActions = do
     (matchActionA result, matchActionB result)
   assertEqual
     "match calculates payoffs from only the top-level actions"
-    (0, 5)
+    (0, 3)
     (matchPayoffA result, matchPayoffB result)
+
+testMatchSamplesOneSharedDepth :: IO ()
+testMatchSamplesOneSharedDepth = do
+  result <- runMatch matchConfig counterfactualProbe counterfactualProbe
+  assertEqual
+    "both top-level executions use the match's single sampled depth"
+    (C, C)
+    (matchActionA result, matchActionB result)
+
+testMatchRecordsSampledDepth :: IO ()
+testMatchRecordsSampledDepth = do
+  result <- runMatch matchConfig alwaysCooperate alwaysDefect
+  assertEqual
+    "match records its sampled simulation depth"
+    2
+    (matchSampledSimulationDepth result)
+
+testMatchUsesDepthConfiguration :: IO ()
+testMatchUsesDepthConfiguration = do
+  stoppedImmediately <-
+    runMatch
+      matchConfig {matchSimulationDepthStopProbability = 1}
+      alwaysCooperate
+      alwaysDefect
+  differentSeed <-
+    runMatch
+      matchConfig {matchSimulationDepthSeed = 0}
+      alwaysCooperate
+      alwaysDefect
+  assertEqual
+    "match uses its configured depth stop probability"
+    0
+    (matchSampledSimulationDepth stoppedImmediately)
+  assertEqual
+    "match uses its configured depth seed"
+    1
+    (matchSampledSimulationDepth differentSeed)
+
+testMatchDepthRandomnessIsIndependent :: IO ()
+testMatchDepthRandomnessIsIndependent = do
+  let botGenerator = seedGenerator 7
+      (expectedCoin, _) = sampleBernoulli (1 % 2) botGenerator
+      (_, generatorAfterCoupledDepthSample) =
+        sampleGeometric (1 % 3) botGenerator
+      (coinAfterCoupledDepthSample, _) =
+        sampleBernoulli (1 % 2) generatorAfterCoupledDepthSample
+      expectedAction = if expectedCoin then C else D
+      independentConfig = matchConfig {matchSeedA = 7, matchSeedB = 7}
+  unless (expectedCoin /= coinAfterCoupledDepthSample) $
+    ioError (userError "depth-randomness independence fixture does not distinguish the streams")
+  result <- runMatch independentConfig halfCooperator halfCooperator
+  assertEqual
+    "depth sampling does not consume either bot's random stream"
+    (expectedAction, expectedAction)
+    (matchActionA result, matchActionB result)
+
+testMatchReproducibility :: IO ()
+testMatchReproducibility = do
+  first <- runMatch matchConfig simulateCoinThenFlipAgain oneThirdCooperator
+  second <- runMatch matchConfig simulateCoinThenFlipAgain oneThirdCooperator
+  assertEqual "the same match configuration reproduces the complete result" first second
 
 testMatchPropagatesFailures :: IO ()
 testMatchPropagatesFailures = do
@@ -189,7 +288,8 @@ testMatchPropagatesFailures = do
 matchConfig :: MatchConfig
 matchConfig =
   MatchConfig
-    { matchSimulationDepth = 1
+    { matchSimulationDepthStopProbability = 1 % 3
+    , matchSimulationDepthSeed = 42
     , matchSeedA = 20260926
     , matchSeedB = 20260927
     }
@@ -238,6 +338,11 @@ oneThirdCooperator = bot $ \_ -> do
   cooperate <- coin (1 % 3)
   pure (if cooperate then C else D)
 
+halfCooperator :: Bot
+halfCooperator = bot $ \_ -> do
+  cooperate <- coin (1 % 2)
+  pure (if cooperate then C else D)
+
 simulateCoinThenFlipAgain :: Bot
 simulateCoinThenFlipAgain = bot $ \_ -> do
   _ <- simulate oneThirdCooperator alwaysCooperate
@@ -277,12 +382,12 @@ simulateThenCooperate = bot $ \_ -> do
   _ <- simulate alwaysDefect alwaysCooperate
   pure C
 
-runAction :: Int -> Integer -> Bot -> Bot -> IO Action
+runAction :: Integer -> Integer -> Bot -> Bot -> IO Action
 runAction depth seed target opponent = do
   (action, _) <- runBot depth (seedGenerator (fromInteger seed)) target opponent
   pure action
 
-runPair :: Int -> Bot -> Bot -> IO (Action, Action)
+runPair :: Integer -> Bot -> Bot -> IO (Action, Action)
 runPair depth leftBot rightBot = do
   leftAction <- runAction depth 10 leftBot rightBot
   rightAction <- runAction depth 11 rightBot leftBot

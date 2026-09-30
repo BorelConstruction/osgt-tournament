@@ -36,7 +36,7 @@ simulate target counterfactual =
 -- | Execute a target bot against an opponent using a runner-supplied maximum
 -- simulation depth and initial random generator. Runtime exceptions
 -- deliberately propagate to the runner.
-runBot :: Int -> Generator -> Bot -> Bot -> IO (Game.Action, Generator)
+runBot :: Integer -> Generator -> Bot -> Bot -> IO (Game.Action, Generator)
 runBot maximumDepth generator target opponent
   | maximumDepth < 0 = throwIO (userError "simulation depth must be non-negative")
   | otherwise = do

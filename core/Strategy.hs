@@ -21,7 +21,7 @@ newtype StrategyM a = HiddenM (Env -> IO a)
 -- | Private execution context. Simulation depth is immutable for an execution
 -- frame, while the runner-provided coin handler owns the threaded generator.
 data Env = Env
-  { remainingSimulationDepth :: !Int
+  { remainingSimulationDepth :: !Integer
   , runCoinOperation :: Rational -> IO Bool
   }
 

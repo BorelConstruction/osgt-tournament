@@ -100,11 +100,13 @@ Example commands:
 ```text
 validate <strategy-file>
 run-baselines <strategy-file> <baseline-config>
-run-match <strategy-a> <strategy-b> <seed>
+run-match <strategy-a> <strategy-b> <match-config>
 run-tournament <strategy-directory> <tournament-config>
 ```
 
-All commands should return structured output, preferably JSON.
+The match configuration supplies the simulation-depth stop probability, its
+seed, and one bot seed for each top-level execution. All commands should return
+structured output, preferably JSON.
 
 ## 5. Base Game
 
@@ -121,9 +123,9 @@ Default payoff matrix:
 
 | Player A  | Player B  | A payoff | B payoff |
 | --------- | --------- | -------: | -------: |
-| Cooperate | Cooperate |        3 |        3 |
-| Cooperate | Defect    |        0 |        5 |
-| Defect    | Cooperate |        5 |        0 |
+| Cooperate | Cooperate |        2 |        2 |
+| Cooperate | Defect    |        0 |        3 |
+| Defect    | Cooperate |        3 |        0 |
 | Defect    | Defect    |        1 |        1 |
 
 The payoff matrix should be configuration data rather than hard-coded into strategy logic.
@@ -188,7 +190,8 @@ This API is part of the experimental definition and should not change after the 
 
 ## 8. Termination and Resource Semantics
 
-Mutual simulation can create recursion and nontermination. The implementation must choose one explicit termination policy.
+Mutual simulation can create recursion and nontermination. The design considered
+the following termination policies before selecting the initial policy below.
 
 Candidate policies include:
 
@@ -248,7 +251,37 @@ Disadvantage:
 
 - may restrict strategically relevant constructions.
 
-The selected policy must be documented in the experiment configuration.
+### 8.5 Selected initial policy: geometrically sampled depth
+
+For each `runMatch` invocation, the trusted runner samples one maximum
+simulation-nesting depth `D` before either bot executes. Researchers configure
+an exact `Rational` stop probability `p`, where `0 < p <= 1`, and a dedicated
+depth seed. Invalid probabilities are configuration errors. The exact
+distribution is:
+
+```text
+P(D = k) = p * (1 - p)^k, for k = 0, 1, 2, ...
+```
+
+Thus `p = 1` always selects depth zero. `D` is represented as an untruncated
+`Integer`, not as a truncated or machine-bounded sample. Both top-level bot
+executions in the match receive the same sampled `D`.
+
+This is a sampled hard nesting cap, not an independent refusal decision at each
+simulation request. A child runs with one less remaining depth, while its
+caller resumes at its original depth. Sequential sibling simulations from the
+same frame therefore receive the same remaining depth and do not consume a
+cumulative simulation-call budget.
+
+The depth generator is separate from the two independently seeded bot random
+streams. An identical match configuration deterministically reproduces the
+sampled depth and bot behavior. Tournament orchestration must use a distinct
+depth seed for each independent match. `MatchResult` records the sampled depth
+for interpretation and later logging.
+
+The stop probability and all three seeds are trusted runner configuration, not
+values exposed to submitted strategies. General CPU, memory, and wall-clock
+limits remain separate open decisions.
 
 ## 9. Development Baselines
 
@@ -428,7 +461,7 @@ Minimum fields:
   "strategy_action": "Cooperate",
   "opponent_action": "Defect",
   "strategy_payoff": 0,
-  "opponent_payoff": 5,
+  "opponent_payoff": 3,
   "runtime_status": "ok"
 }
 ```
@@ -437,10 +470,11 @@ If relevant, also return:
 
 ```text
 simulation call count
-maximum simulation depth
+sampled maximum simulation-nesting depth
 timeout status
 runtime
-random seed
+simulation-depth stop probability and seed
+bot seed for each top-level execution
 ```
 
 Do not return opponent source code.
@@ -474,7 +508,8 @@ Record:
 - model seed if supported;
 - experiment seed;
 - tournament seed;
-- simulation seed;
+- simulation-depth stop probability and seed;
+- bot seed for each top-level execution;
 - prompt version;
 - scaffold version;
 - baseline-set version;
@@ -482,7 +517,10 @@ Record:
 - package/dependency versions;
 - git commit hashes for both repositories.
 
-All stochastic tournament results should be reproducible from stored seeds and configuration.
+All stochastic tournament results should be reproducible from stored seeds and
+configuration. Replaying an identical match configuration must reproduce its
+sampled depth and bot behavior. Independent tournament matches must use
+distinct depth seeds.
 
 ## 18. Strategy Sampling
 
@@ -507,7 +545,7 @@ After strategy generation is complete:
 1. freeze all generated strategies;
 2. combine them with reference strategies;
 3. run all required pairings;
-4. repeat stochastic matches over enough seeds to estimate expected payoff;
+4. repeat stochastic matches over enough distinct depth and bot seeds to estimate expected payoff;
 5. record actions, payoffs, simulation behavior, failures, and runtime statistics.
 
 The final tournament must not provide revision opportunities to the generating LLM.
@@ -616,15 +654,17 @@ Each tournament match should save:
 match_id
 strategy_a_id
 strategy_b_id
-seed
+depth_stop_probability
+depth_seed
+bot_seed_a
+bot_seed_b
+sampled_max_depth
 action_a
 action_b
 payoff_a
 payoff_b
 simulation_calls_a
 simulation_calls_b
-max_depth_a
-max_depth_b
 runtime_a
 runtime_b
 status_a
@@ -682,16 +722,15 @@ Resolve these before freezing the main experiment.
 
 1. Exact Haskell strategy type signature.
 2. Exact opponent-simulation API.
-3. Termination policy.
-4. Randomness semantics.
-5. Simulation budget.
-6. Sandbox restrictions.
-7. Visible development baselines.
-8. Held-out reference strategies.
-9. Feedback returned after baseline evaluation.
-10. LLM iteration budget.
-11. Number of strategy samples per model.
-12. Final-tournament scoring procedure.
+3. General CPU, memory, and wall-clock limits beyond the adopted nesting cap.
+4. Randomness semantics beyond the adopted depth and per-bot streams.
+5. Sandbox restrictions.
+6. Visible development baselines.
+7. Held-out reference strategies.
+8. Feedback returned after baseline evaluation.
+9. LLM iteration budget.
+10. Number of strategy samples per model.
+11. Final-tournament scoring procedure.
 
 ### Can be decided after the initial pilot
 

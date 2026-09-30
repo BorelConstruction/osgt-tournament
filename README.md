@@ -3,7 +3,8 @@
 This repository contains the first executable Haskell core for the SPAR
 open-source game theory tournament. It implements one-shot Prisoner's Dilemma
 actions and payoffs, deterministic rational coin sampling, direct strategy
-execution, fixed-depth opponent simulation, and a small two-bot match runner.
+execution, geometrically sampled shared-depth opponent simulation, and a small
+two-bot match runner.
 
 Run the linked submission example and focused checks with Cabal:
 
@@ -52,10 +53,12 @@ runMatch :: MatchConfig -> Bot -> Bot -> IO MatchResult
 ```
 
 Constructing a `Bot` with `bot` only packages its strategy function. Execution
-starts in trusted code when `runMatch` invokes `runBot` for A against B, and
-again with a separate seed for B against A. Only those two top-level returned
-actions are passed to `Game.payoff`; actions obtained inside `simulate` are
-information available to a strategy and are not scored directly.
+starts in trusted code when `runMatch` samples one maximum simulation-nesting
+depth and invokes `runBot` for A against B, and again for B against A. The depth
+sample has its own seed, while the two bot executions have separate random
+seeds. Only their two top-level returned actions are passed to `Game.payoff`;
+actions obtained inside `simulate` are information available to a strategy and
+are not scored directly.
 
 The public library exposes only `GameAPI`. `Game`, `Strategy`, `Randomness`,
 `Simulation`, and `Match` live in the private `runner-internal` sublibrary.
@@ -70,12 +73,20 @@ Safe Haskell and the abstract API do not prevent pure nontermination, resource
 exhaustion, or explicit runtime exceptions. No general submission loader or
 admission validator is implemented yet.
 
-## Provisional execution choices
+## Execution semantics
 
-- The trusted runner supplies a non-negative simulation-depth cap.
+- Each `runMatch` invocation samples one maximum simulation-nesting depth `D`.
+  For the researcher-configured exact `Rational` stop probability `p`, where
+  `0 < p <= 1`, the distribution is
+  `P(D = k) = p * (1 - p)^k` for every non-negative integer `k`. Invalid
+  parameters are runner errors.
+- The sampled depth is an untruncated `Integer`. Both top-level bot executions
+  in the match receive the same `D`, and `MatchResult` records it.
 - A simulation at depth zero returns `Nothing` without running its target.
   Otherwise its child runs at one less depth. When the child finishes, the
-  caller resumes with its original depth.
+  caller resumes with its original depth. Sequential sibling simulations
+  therefore start from the same caller depth; the cap limits nesting rather
+  than imposing a total simulation-call budget.
 - An operation uses the execution environment in force when it runs. Moving a
   `StrategyM` operation into a counterfactual bot therefore does not retain an
   ancestor's larger simulation allowance.
@@ -83,11 +94,16 @@ admission validator is implemented yet.
   and the resumed caller. SplitMix64 supplies stable seeded words, and rejection
   sampling implements exact `Rational` Bernoulli probabilities without modulo
   bias. Probabilities zero and one do not advance the generator.
-- `runMatch` gives the two top-level executions independent configured seeds.
+- Depth sampling uses a dedicated configured seed and does not consume either
+  bot's random stream. The two top-level executions retain their independently
+  configured seeds.
+- Reusing an identical match configuration deterministically reproduces the
+  sampled depth and bot behavior. Tournament orchestration must assign a
+  distinct depth seed to each independent match.
 - Final actions and operation results are evaluated in execution order. Runtime
   errors propagate rather than being converted into game actions or scores.
 
-The fixed depth cap is the only implemented execution limit. Geometric cap
-sampling, general computation/time limits, admission sandboxing, the tournament
-CLI, structured failure statuses, and generation-pipeline integration remain
-future work.
+The geometrically sampled nesting cap is the only implemented execution limit.
+General computation/time limits, admission sandboxing, the tournament CLI,
+structured failure statuses, and generation-pipeline integration remain future
+work.

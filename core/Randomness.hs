@@ -4,6 +4,7 @@ module Randomness
   ( Generator
   , seedGenerator
   , sampleBernoulli
+  , sampleGeometric
   , coin
   ) where
 
@@ -41,6 +42,27 @@ sampleBernoulli probability generator
   where
     successes = numerator probability
     trials = denominator probability
+
+-- | Count failures before the first successful Bernoulli draw. This is the
+-- geometric distribution on non-negative integers:
+--
+-- @P(depth = k) = stopProbability * (1 - stopProbability) ^ k@.
+--
+-- A zero stop probability would never terminate, so geometric parameters are
+-- deliberately validated more strictly than ordinary Bernoulli probabilities.
+sampleGeometric :: Rational -> Generator -> (Integer, Generator)
+sampleGeometric stopProbability generator
+  | stopProbability <= 0 || stopProbability > 1 =
+      error "geometric stop probability must be greater than zero and at most one"
+  | otherwise = countFailures 0 generator
+  where
+    countFailures :: Integer -> Generator -> (Integer, Generator)
+    countFailures depth currentGenerator =
+      case sampleBernoulli stopProbability currentGenerator of
+        (True, nextGenerator) -> (depth, nextGenerator)
+        (False, nextGenerator) ->
+          let nextDepth = depth + 1
+           in nextDepth `seq` countFailures nextDepth nextGenerator
 
 -- | Uniformly sample @[0, upperBound)@. Rejection of the incomplete top
 -- interval avoids the modulo bias that would otherwise change the Rational

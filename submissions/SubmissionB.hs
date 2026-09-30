@@ -4,8 +4,8 @@ module SubmissionB (submission) where
 
 import GameAPI
 
--- | Copy the opponent's simulated action, cooperating when the configured
--- simulation depth refuses the request.
+-- | Copy the opponent's simulated action, cooperating when the sampled
+-- simulation-depth cap refuses the request.
 submission :: Bot
 submission = bot $ \opponent -> do
   simulatedAction <- simulate opponent submission

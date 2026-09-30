@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Data.Ratio ((%))
 import Match (MatchConfig (..), runMatch)
 import qualified SubmissionA
 import qualified SubmissionB
@@ -9,7 +10,8 @@ main = do
   result <-
     runMatch
       MatchConfig
-        { matchSimulationDepth = 2
+        { matchSimulationDepthStopProbability = 1 % 3
+        , matchSimulationDepthSeed = 42
         , matchSeedA = 20260926
         , matchSeedB = 20260927
         }

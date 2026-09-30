@@ -2,8 +2,8 @@ cabal-version:      2.4
 name:               osgt-tournament
 version:            0.1.0.0
 synopsis:           Core runtime for an open-source game theory tournament
-description:        A provisional direct strategy API and fixed-depth simulation core
-                     for the SPAR open-source game theory tournament.
+description:        A provisional direct strategy API and geometrically sampled
+                     simulation-depth core for the SPAR open-source game theory tournament.
 category:           Game
 build-type:         Simple
 license:            NONE

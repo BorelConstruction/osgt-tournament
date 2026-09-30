@@ -80,7 +80,7 @@ before larger runs. The team will decide how many strategies to sample per
 model and record relevant generation settings, including temperature, seeds,
 and sample count.
 
-## Decisions still to make
+## Decisions and remaining questions
 
 The plan explicitly calls for design work on simulation versus time budgets,
 sandboxing, randomness, and tournament execution. Implementing these goals also
@@ -89,16 +89,16 @@ requires settling the precise interface between the repositories.
 | Area | Questions to resolve during design |
 | --- | --- |
 | Strategy interface | What does a submission contain? How are games, opponents, simulation requests, and returned actions represented? |
-| Execution limits | What resource is limited, how is it measured, and what happens when a limit is reached? |
+| Execution limits | A geometrically sampled nesting-depth cap is adopted below; general CPU, memory, wall-clock, and total-call limits remain open. |
 | Sandboxing | How is the intended access restriction enforced for submitted strategies? [AK: since bots are passed as compiled programs, this is up to the strategy-generating library.] |
-| Randomness | What random inputs are available, and what is shared or independent between executions? |
+| Randomness | Depth sampling and per-bot streams are fixed below; any additional random inputs remain open. |
 | Tournament and feedback | Which baselines, pairing rules, repetitions, scoring rules, and result formats are used? |
 
-These questions organize the upcoming design work; they do not choose answers.
-The presence of a method in the reading list does not establish that method as
-the tournament's execution semantics.
+This table distinguishes adopted choices from the remaining design work. The
+presence of a method in the reading list does not by itself establish that
+method as the tournament's execution semantics.
 
-## Provisional implementation decisions
+## Current implementation decisions
 
 The current tournament core uses an abstract `Bot` whose submitted strategy is
 an ordinary Haskell function returning an abstract `StrategyM Action`.
@@ -106,13 +106,23 @@ an ordinary Haskell function returning an abstract `StrategyM Action`.
 no public instruction tree or separate plan interpreter. The approved public
 operations are documented in `README.md`.
 
-The existing experimental semantics remain provisional: nested simulation is
-limited by a fixed non-negative depth (sampled before the run from a geometric distribution), a child receives one less depth while
-its caller later resumes at its original depth, and one runner-owned SplitMix64
-stream is threaded depth-first through a top-level execution. Runtime failures
-propagate rather than becoming actions or scores. A match gives its two
-top-level executions independently configured seeds and calculates payoffs
-only from their returned actions.
+Each `runMatch` invocation samples one shared maximum simulation-nesting depth
+`D` before executing either bot. Researchers configure an exact `Rational` stop
+probability `p`, with `0 < p <= 1`, and the runner samples the untruncated
+`Integer` distribution
+`P(D = k) = p * (1 - p)^k` for non-negative integers `k`. The two top-level
+executions receive the same sampled depth. A child receives one less depth while
+its caller later resumes at its original depth, so sequential sibling
+simulations do not consume a total-call budget.
+
+Depth sampling has a dedicated configured seed, separate from the independently
+configured bot seeds. Reusing an identical match configuration deterministically
+replays the sampled depth and bot behavior; tournament orchestration uses a
+distinct depth seed for each independent match. `MatchResult` records the
+sampled depth. Within each top-level execution, one runner-owned SplitMix64
+stream is threaded depth-first through simulations. Runtime failures propagate
+rather than becoming actions or scores, and payoffs use only the two top-level
+returned actions.
 
 Example submissions are compiled in Safe Haskell mode in a component that can
 depend only on the public API. This demonstrates the intended compile-and-link
