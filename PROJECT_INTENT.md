@@ -1,8 +1,5 @@
 # Project intent: Can LLMs use open-source game theory to cooperate?
 
-**Source:** the project document titled *Can LLMs use open-source game theory
-to cooperate?*, supplied as `SPAR project plan.pdf`.
-
 This brief records the plan's research intent and proposed work. Implementation
 choices remain open where the plan leaves them open. Later agreed decisions
 should be recorded alongside this brief.
@@ -27,8 +24,7 @@ a reusable way to examine future model releases.
 ## Intended outputs
 
 The main outputs are an **open evaluation suite** and a **report** explaining
-the results. The planned write-up includes a LessWrong post and a workshop
-paper, with AAMAS workshops mentioned as a possible target.
+the results.
 
 The plan provides a minimum deliverable and leaves room for extensions motivated
 by interesting findings. Developing the researchers' skills and maintaining
@@ -82,8 +78,7 @@ one possible approach.
 A small trial should estimate generation costs and reveal practical problems
 before larger runs. The team will decide how many strategies to sample per
 model and record relevant generation settings, including temperature, seeds,
-and sample count. The source plan allocates a total of $1,000 across coding
-subscriptions and model API calls.
+and sample count.
 
 ## Decisions still to make
 
@@ -95,7 +90,7 @@ requires settling the precise interface between the repositories.
 | --- | --- |
 | Strategy interface | What does a submission contain? How are games, opponents, simulation requests, and returned actions represented? |
 | Execution limits | What resource is limited, how is it measured, and what happens when a limit is reached? |
-| Sandboxing | How is the intended access restriction enforced for submitted strategies? |
+| Sandboxing | How is the intended access restriction enforced for submitted strategies? [AK: since bots are passed as compiled programs, this is up to the strategy-generating library.] |
 | Randomness | What random inputs are available, and what is shared or independent between executions? |
 | Tournament and feedback | Which baselines, pairing rules, repetitions, scoring rules, and result formats are used? |
 
@@ -112,7 +107,7 @@ no public instruction tree or separate plan interpreter. The approved public
 operations are documented in `README.md`.
 
 The existing experimental semantics remain provisional: nested simulation is
-limited by a fixed non-negative depth, a child receives one less depth while
+limited by a fixed non-negative depth (sampled before the run from a geometric distribution), a child receives one less depth while
 its caller later resumes at its original depth, and one runner-owned SplitMix64
 stream is threaded depth-first through a top-level execution. Runtime failures
 propagate rather than becoming actions or scores. A match gives its two
@@ -138,14 +133,7 @@ and inspection of the submitted programs should together inform these findings.
 ## Working approach and possible extensions
 
 Researchers should direct their coding assistants and understand the resulting
-code well enough to explain any function in the repository. Meaningful design
-choices should be made intentionally, with alternatives and tradeoffs considered
-and the rationale recorded for later analysis and writing.
-
-The source plan envisages roughly 15 hours per week, a recurring 30-minute
-mentor meeting, and weekly progress updates covering findings, blockers, and
-questions. Researchers should seek help when blocked and communicate periods of
-reduced availability. These are team coordination expectations.
+code well enough to explain any function in the repository.
 
 Possible extensions include a public tournament with human submissions,
 additional games such as Chicken or the Trust Game, games with more than two
@@ -157,11 +145,6 @@ These are optional directions beyond the initial evaluation.
 The plan's suggested reading is:
 
 1. Caspar Oesterheld, [*Robust program equilibrium*](https://doi.org/10.1007/s11238-018-9679-3).
-2. Vojtech Kovarik, Caspar Oesterheld, and Vincent Conitzer, [*Recursive Joint Simulation in Games*](https://arxiv.org/abs/2402.08128). The supplied journal version is available via [its DOI](https://doi.org/10.1007/s11229-026-05706-7).
+2. Emery Cooper, Caspar Oesterheld, and Vincent Conitzer, [*Characterising Simulation-Based Program Equilibria*](https://arxiv.org/abs/2412.14570).
 3. Swadesh Sistla and Max Kleiman-Weiner, [*Evaluating LLMs in Open-Source Games*](https://arxiv.org/abs/2512.00371).
 4. [*2014 iterated prisoner's dilemma tournament results*](https://www.lesswrong.com/posts/Q8NHPhhELtMecRLQF/2014-iterated-prisoner-s-dilemma-tournament-results) and the associated [tournament repository](https://github.com/pdtournament/pdtournament).
-
-The plan's further reading is:
-
-5. Emery Cooper, Caspar Oesterheld, and Vincent Conitzer, [*Characterising Simulation-Based Program Equilibria*](https://arxiv.org/abs/2412.14570).
-6. Andrew Critch, Michael Dennis, and Stuart Russell, [*Cooperative and uncooperative institution designs: Surprises and problems in open-source game theory*](https://arxiv.org/abs/2208.07006).
