@@ -9,20 +9,20 @@ module Strategy
 
 import Game (Action)
 
--- | A submitted bot is an ordinary function from an opaque opponent to a
--- strategy computation. The constructor is exposed only from the private
--- runner library; 'GameAPI' exports 'Bot' abstractly.
+-- | A submitted bot chooses an action after receiving another bot that it may
+-- simulate. Submitted code can use 'Bot' values but cannot inspect how they
+-- are represented.
 data Bot = HiddenBot (Bot -> StrategyM Action)
 
 -- | A strategy computation runs against the context supplied by the trusted
 -- runtime. Its constructor is not available through the submission API.
 newtype StrategyM a = HiddenM (Env -> IO a)
 
--- | Private execution context. Simulation depth is immutable for an execution
--- frame, while the runner-provided coin handler owns the threaded generator.
+-- | Information available while one bot call runs. All calls to 'uniform' update the
+-- same random generator, including calls made inside nested simulations.
 data Env = Env
   { remainingSimulationDepth :: !Integer
-  , runCoinOperation :: Rational -> IO Bool
+  , runUniformOperation :: Integer -> IO Integer
   }
 
 instance Functor StrategyM where

@@ -86,48 +86,40 @@ The plan explicitly calls for design work on simulation versus time budgets,
 sandboxing, randomness, and tournament execution. Implementing these goals also
 requires settling the precise interface between the repositories.
 
-| Area | Questions to resolve during design |
+| Area | Current commitment or remaining question |
 | --- | --- |
 | Strategy interface | What does a submission contain? How are games, opponents, simulation requests, and returned actions represented? |
-| Execution limits | A geometrically sampled nesting-depth cap is adopted below; general CPU, memory, wall-clock, and total-call limits remain open. |
+| Execution limits | We use a randomly chosen simulation-depth limit. General CPU, memory, wall-clock, and total-call limits remain open. |
 | Sandboxing | How is the intended access restriction enforced for submitted strategies? [AK: since bots are passed as compiled programs, this is up to the strategy-generating library.] |
-| Randomness | Depth sampling and per-bot streams are fixed below; any additional random inputs remain open. |
+| Randomness | We provide bounded random integers to bots and make matches repeatable from private tournament seeds. We have not decided whether bots need any other random input. |
 | Tournament and feedback | Which baselines, pairing rules, repetitions, scoring rules, and result formats are used? |
 
 This table distinguishes adopted choices from the remaining design work. The
 presence of a method in the reading list does not by itself establish that
 method as the tournament's execution semantics.
 
-## Current implementation decisions
+## Current commitments
 
-The current tournament core uses an abstract `Bot` whose submitted strategy is
-an ordinary Haskell function returning an abstract `StrategyM Action`.
-`StrategyM` operations execute directly in a trusted runtime context; there is
-no public instruction tree or separate plan interpreter. The approved public
-operations are documented in `README.md`.
+- Submissions are compiled Haskell bots that use a small public API. A bot may
+  simulate another bot, but it cannot inspect that bot's source code or private
+  data.
+- Each match gives both bots the same randomly chosen simulation-depth limit.
+  The project still needs general CPU, memory, and wall-clock limits.
+- Bots may request bounded random integers. Simulations started during one bot
+  run share that run's random sequence. The other bot run has a separate
+  sequence.
+- The tournament uses separate private master seeds for depth and bot
+  randomness. It assigns a public ID to every planned match before execution.
+  Reusing the same seeds, ID, settings, and bots repeats the same match. Normal
+  results and logs do not contain secret seeds.
+- Runtime errors remain errors. Only the two final bot actions affect the
+  payoff.
+- The current package setup prevents the example submissions from importing
+  private runner functions. Full checking and isolation of untrusted
+  submissions remain future work.
 
-Each `runMatch` invocation samples one shared maximum simulation-nesting depth
-`D` before executing either bot. Researchers configure an exact `Rational` stop
-probability `p`, with `0 < p <= 1`, and the runner samples the untruncated
-`Integer` distribution
-`P(D = k) = p * (1 - p)^k` for non-negative integers `k`. The two top-level
-executions receive the same sampled depth. A child receives one less depth while
-its caller later resumes at its original depth, so sequential sibling
-simulations do not consume a total-call budget.
-
-Depth sampling has a dedicated configured seed, separate from the independently
-configured bot seeds. Reusing an identical match configuration deterministically
-replays the sampled depth and bot behavior; tournament orchestration uses a
-distinct depth seed for each independent match. `MatchResult` records the
-sampled depth. Within each top-level execution, one runner-owned SplitMix64
-stream is threaded depth-first through simulations. Runtime failures propagate
-rather than becoming actions or scores, and payoffs use only the two top-level
-returned actions.
-
-Example submissions are compiled in Safe Haskell mode in a component that can
-depend only on the public API. This demonstrates the intended compile-and-link
-boundary, but controlled admission, hostile-code sandboxing, and general
-CPU, memory, and wall-clock limits are still unimplemented research decisions.
+The README explains how to use the current code. The design specification
+records the exact API, random-number rules, and seed-handling rules.
 
 ## Analysis questions
 

@@ -1,27 +1,46 @@
 module Match
-  ( MatchConfig (..)
+  ( DepthMasterSeed
+  , BotMasterSeed
+  , TournamentSeeds (..)
+  , MatchId (..)
+  , parseDepthMasterSeedHex
+  , parseBotMasterSeedHex
+  , renderDepthMasterSeedHex
+  , renderBotMasterSeedHex
+  , MatchConfig (..)
   , MatchResult (..)
   , runMatch
   ) where
 
+import BotRandomness (seedBotGenerator)
 import Control.Exception (evaluate)
-import Data.Word (Word64)
 import Game (Action, payoff)
-import Randomness (sampleGeometric, seedGenerator)
+import Randomness (sampleGeometric, seedDepthGenerator)
 import Simulation (runBot)
 import Strategy (Bot)
+import TournamentSeeds
+  ( BotMasterSeed
+  , BotPosition (BotA, BotB)
+  , DepthMasterSeed
+  , MatchId (..)
+  , TournamentSeeds (..)
+  , deriveBotSeed
+  , deriveDepthSeed
+  , parseBotMasterSeedHex
+  , parseDepthMasterSeedHex
+  , renderBotMasterSeedHex
+  , renderDepthMasterSeedHex
+  )
 
--- | Trusted configuration for the shared simulation-depth draw and the two
--- independent top-level executions that make up a match.
+-- | Settings that are public and may differ between matches. 'runMatch' takes
+-- the secret tournament seeds separately, so 'MatchConfig' never contains
+-- them.
 data MatchConfig = MatchConfig
-  { -- | The exact probability that ends the geometric depth draw. It must be
+  { -- | The public ID chosen for this match before 'runMatch' starts.
+    matchId :: !MatchId
+  , -- | The exact probability that ends the geometric depth draw. It must be
     -- greater than zero and at most one.
     matchSimulationDepthStopProbability :: !Rational
-  , -- | A dedicated seed for the depth draw. Strategy randomness never
-    -- consumes this stream.
-    matchSimulationDepthSeed :: !Word64
-  , matchSeedA :: !Word64
-  , matchSeedB :: !Word64
   }
   deriving (Eq, Show)
 
@@ -37,23 +56,28 @@ data MatchResult = MatchResult
   }
   deriving (Eq, Show)
 
--- | Sample one geometric maximum nesting depth, run each bot once against the
--- other with that shared depth, and score their two top-level actions. Runtime
--- failures deliberately propagate; the execution layer does not turn failures
--- into actions or scores.
-runMatch :: MatchConfig -> Bot -> Bot -> IO MatchResult
-runMatch config botA botB = do
+-- | Use the match number and tournament seeds to calculate one seed for
+-- choosing the maximum simulation depth and one seed for each bot. Run both
+-- bots with the same maximum depth, then calculate their payoffs. If any code
+-- throws an exception, 'runMatch' lets the caller receive it.
+runMatch
+  :: TournamentSeeds
+  -> MatchConfig
+  -> Bot
+  -> Bot
+  -> IO MatchResult
+runMatch tournamentSeeds config botA botB = do
   sampledSimulationDepth <- evaluate sampledDepth
   (actionA, _) <-
     runBot
       sampledSimulationDepth
-      (seedGenerator (matchSeedA config))
+      (seedBotGenerator botSeedA)
       botA
       botB
   (actionB, _) <-
     runBot
       sampledSimulationDepth
-      (seedGenerator (matchSeedB config))
+      (seedBotGenerator botSeedB)
       botB
       botA
   let (payoffA, payoffB) = payoff actionA actionB
@@ -71,4 +95,18 @@ runMatch config botA botB = do
     (sampledDepth, _) =
       sampleGeometric
         (matchSimulationDepthStopProbability config)
-        (seedGenerator (matchSimulationDepthSeed config))
+        (seedDepthGenerator depthSeed)
+    depthSeed =
+      deriveDepthSeed
+        (tournamentDepthMasterSeed tournamentSeeds)
+        (matchId config)
+    botSeedA =
+      deriveBotSeed
+        (tournamentBotMasterSeed tournamentSeeds)
+        (matchId config)
+        BotA
+    botSeedB =
+      deriveBotSeed
+        (tournamentBotMasterSeed tournamentSeeds)
+        (matchId config)
+        BotB

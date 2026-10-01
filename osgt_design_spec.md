@@ -26,7 +26,7 @@ The first implementation should use:
 - a two-player game;
 - one-shot Prisoner's Dilemma as the base game;
 - Haskell for submitted strategies;
-- Python for LLM orchestration, prompting, experiment configuration, and logging;
+- Python for running LLM prompts, setting up experiments, and saving logs;
 - a restricted simulation interface rather than direct access to opponent source code;
 - a fixed set of visible development baselines;
 - a separate set of held-out evaluation opponents;
@@ -104,9 +104,11 @@ run-match <strategy-a> <strategy-b> <match-config>
 run-tournament <strategy-directory> <tournament-config>
 ```
 
-The match configuration supplies the simulation-depth stop probability, its
-seed, and one bot seed for each top-level execution. All commands should return
-structured output, preferably JSON.
+The public match settings contain a `MatchId` and the simulation-depth stop
+probability. We pass the two secret tournament seeds to the trusted runner
+separately. Section 17 explains how the runner uses the seeds and ID to create
+the depth, bot A, and bot B random values. Commands should return structured
+output, preferably JSON, without putting secret seeds in normal results.
 
 ## 5. Base Game
 
@@ -188,6 +190,18 @@ The final API must specify:
 
 This API is part of the experimental definition and should not change after the main evaluation begins.
 
+### 7.1 Adopted bot-randomness operation
+
+The only public randomness operation is:
+
+```haskell
+uniform :: Integer -> StrategyM Integer
+```
+
+For `n > 0`, `uniform n` chooses every integer from `0` through `n - 1` with
+equal probability. It supports bounds larger than 64 bits.
+
+
 ## 8. Termination and Resource Semantics
 
 Mutual simulation can create recursion and nontermination. The design considered
@@ -251,37 +265,37 @@ Disadvantage:
 
 - may restrict strategically relevant constructions.
 
-### 8.5 Selected initial policy: geometrically sampled depth
+### 8.5 Selected initial policy: choose one random depth
 
-For each `runMatch` invocation, the trusted runner samples one maximum
-simulation-nesting depth `D` before either bot executes. Researchers configure
-an exact `Rational` stop probability `p`, where `0 < p <= 1`, and a dedicated
-depth seed. Invalid probabilities are configuration errors. The exact
-distribution is:
+Before it runs either bot, `runMatch` chooses one maximum simulation depth `D`.
+We set an exact `Rational` stop probability `p`, where `0 < p <= 1`. The runner
+reports an error for any other value. The probability of choosing each depth is
 
 ```text
 P(D = k) = p * (1 - p)^k, for k = 0, 1, 2, ...
 ```
 
-Thus `p = 1` always selects depth zero. `D` is represented as an untruncated
-`Integer`, not as a truncated or machine-bounded sample. Both top-level bot
-executions in the match receive the same sampled `D`.
+The runner stores `D` as an `Integer` and
+does not impose a numeric maximum. It gives the same `D` to both top-level bot
+runs.
 
-This is a sampled hard nesting cap, not an independent refusal decision at each
-simulation request. A child runs with one less remaining depth, while its
-caller resumes at its original depth. Sequential sibling simulations from the
-same frame therefore receive the same remaining depth and do not consume a
-cumulative simulation-call budget.
+The runner chooses `D` once. It does not make a new random decision for each
+simulation.  The depth does
+not count the total number of simulation calls.
 
-The depth generator is separate from the two independently seeded bot random
-streams. An identical match configuration deterministically reproduces the
-sampled depth and bot behavior. Tournament orchestration must use a distinct
-depth seed for each independent match. `MatchResult` records the sampled depth
-for interpretation and later logging.
+The runner uses SplitMix64 only to choose depth. Bot A and bot B use separate
+ChaCha20 generators. The runner calculates all three starting values from the
+two master seeds and the public `MatchId`. Callers do not pass a separate raw
+seed for each match. `MatchResult` records the chosen depth, actions, and
+payoffs.
+The tournament log writes the config's ID beside the result. Neither value
+contains a secret seed or bot key.
 
-The stop probability and all three seeds are trusted runner configuration, not
-values exposed to submitted strategies. General CPU, memory, and wall-clock
-limits remain separate open decisions.
+The stop probability and match ID are public match settings. The runner receives
+the two master seeds separately and never gives them to submitted strategies.
+Using the same masters, match ID, settings, strategies, and software produces
+the same depth and bot behavior. The project still needs general CPU, memory,
+and elapsed-time limits.
 
 ## 9. Development Baselines
 
@@ -415,7 +429,7 @@ if no explicit submission:
     otherwise mark run invalid
 
 freeze final strategy
-save all artifacts and logs
+save all files and logs
 ```
 
 The model should be allowed to repair compilation and type errors before strategic evaluation.
@@ -469,15 +483,17 @@ Minimum fields:
 If relevant, also return:
 
 ```text
+public match ID
 simulation call count
-sampled maximum simulation-nesting depth
+sampled maximum simulation depth
 timeout status
 runtime
-simulation-depth stop probability and seed
-bot seed for each top-level execution
+simulation-depth stop probability
 ```
 
-Do not return opponent source code.
+Do not return opponent source code, master seeds, depth seeds, or bot keys. A
+trusted caller can use the public match ID to find the private information
+needed to repeat that match.
 
 ## 16. Run Budgets
 
@@ -497,30 +513,130 @@ Choose one primary model-compute budget and hold it constant within a comparison
 
 Log all actual usage.
 
-## 17. Randomness and Reproducibility
+## 17. Randomness and Reproducing Results
 
-Record:
+### 17.1 Master seeds and match IDs
+
+We use two separate secret values for one tournament:
+
+- a 256-bit depth master seed, which controls the maximum simulation depths;
+- a 256-bit bot master seed, which controls the random values given to bots.
+
+The master-seed types do not implement Haskell's `Show` class, so ordinary
+record printing cannot expose them by accident. We store each master as exactly
+64 hexadecimal characters. The parsers accept uppercase or lowercase letters.
+They reject prefixes, whitespace, wrong lengths, and non-hexadecimal
+characters. The rendering functions always use lowercase.
+
+Before the tournament starts, we make a match list: a file or table with one row
+for every match we plan to run. Each row names the two strategies, the match
+settings, and a public `MatchId`. A `MatchId` is an unsigned 64-bit integer. We assign the IDs before
+workers start -- can be the row numbers. We want the same planned match to keep the same ID regardless of
+which worker runs it or when it finishes.
+
+Every match in the list must have a different ID. If we use the same master
+seeds and ID again, we get the same random values again. We do this only when we
+want to repeat that same match. `runMatch` handles one match at a time and does
+not remember earlier IDs. Therefore the code that reads the whole match list
+must reject duplicate IDs.
+
+A match ID is not secret and contains no part of either master seed. Knowing an
+ID does not help someone calculate a master seed, assuming HMAC-SHA256 remains
+secure.
+
+### 17.2 How we calculate values for one match
+
+The runner uses HMAC-SHA256 three times for each match. Each calculation uses
+the appropriate master seed as the HMAC key. The HMAC input contains one of the
+following exact ASCII labels, immediately followed by the `MatchId` written as
+eight bytes. The first byte holds the most significant part of the ID. People
+also call this big-endian byte order.
+
+| Purpose | Master | Label | How the runner uses the result |
+| --- | --- | --- | --- |
+| Depth | Depth master | `osgt/depth/v1` | First eight bytes decoded big-endian as the SplitMix64 seed |
+| Bot A | Bot master | `osgt/bot-a/v1` | All 32 bytes used as the ChaCha20 key |
+| Bot B | Bot master | `osgt/bot-b/v1` | All 32 bytes used as the ChaCha20 key |
+
+The different labels ensure that the three calculations have different inputs.
+Keep these exact labels and byte rules unchanged for old matches
+to produce the same results. If we change a label, the ID encoding, the way we
+read the HMAC result, or a random-number algorithm, we must use a new randomness
+version and clearly record the change.
+
+### 17.3 How the runner uses the random values
+
+The runner uses SplitMix64 only to choose the maximum simulation depth. Bots
+cannot see this generator. The runner uses ChaCha20 for values requested by
+bots. It uses 20 rounds, a 256-bit key, an eight-byte all-zero nonce, and counter
+zero. Each match and bot position gets a different secret key, so every
+generator can safely use the same nonce. The runner reads ChaCha output as
+big-endian 64-bit words and passes those words to the exact sampler described in
+Section 7.1.
+
+During one final bot run, the caller and every bot that it simulates use the
+same sequence of random values. They consume values in the order in which the
+code runs.
+When a simulated bot finishes, the caller continues after all values that the
+simulated bot consumed. Adding, removing, or moving a simulation can therefore
+change later values received by the caller.
+
+Strategies can only
+call `uniform`. Bot A and bot B have different keys and cannot consume values
+from each other's sequences.
+
+### 17.4 Generating, storing, releasing, and reusing seeds
+
+After we finish the submissions and match list, we generate both master seeds
+with the secure random-number generator supplied by the operating system. We do
+not turn a memorable phrase into a master seed because a person cannot reliably
+choose 256 bits of unpredictable information. Instead, we store each
+64-character value under a clear, memorable label in a password manager or a
+seed file that only authorized people and runner processes can read. The stored
+text works on any device.
+
+While any planned match still needs these masters, we keep them away from
+submissions, strategy authors, normal result readers, and normal logs. We keep
+the masters in a private archive with the fixed match list and exact software
+versions. After all matches that use the masters finish, we may release the
+masters so other people can reproduce the results.
+
+The current implementation keeps parsed seeds in ordinary Haskell-managed
+memory. It does not lock memory pages or guarantee that it erases every
+temporary copy. We must therefore prevent untrusted access to the host process
+and its memory. Removing `Show` prevents accidental printing; it does not stop
+someone who can inspect process memory.
+
+For a new tournament, we generate new masters. For another match under the same
+still-secret masters, we use an unused ID. To repeat the same match, we reuse the
+original masters and ID. The private archive needs the two masters and the fixed
+match list.
+
+### 17.5 Information we save so we can repeat a run
+
+Save the following non-secret information with the experiment:
 
 - model name and version;
 - API provider;
 - model temperature;
 - top-p or equivalent sampling parameters;
 - model seed if supported;
-- experiment seed;
-- tournament seed;
-- simulation-depth stop probability and seed;
-- bot seed for each top-level execution;
+- experiment seed, subject to its own secrecy policy;
+- public match ID and match-list version;
+- simulation-depth stop probability and sampled maximum depth;
 - prompt version;
 - scaffold version;
 - baseline-set version;
 - Haskell compiler version;
 - package/dependency versions;
+- randomness-format version;
 - git commit hashes for both repositories.
 
-All stochastic tournament results should be reproducible from stored seeds and
-configuration. Replaying an identical match configuration must reproduce its
-sampled depth and bot behavior. Independent tournament matches must use
-distinct depth seeds.
+The private archive also contains the two master seeds. `MatchResult` contains
+the sampled depth, actions, and payoffs. The tournament log stores the public
+match ID beside that result. Neither contains a master seed, depth seed, or bot
+key. If we use the same archive, match-list entry, strategies, settings, and
+software versions, we get the same sampled depth and bot behavior.
 
 ## 18. Strategy Sampling
 
@@ -545,7 +661,7 @@ After strategy generation is complete:
 1. freeze all generated strategies;
 2. combine them with reference strategies;
 3. run all required pairings;
-4. repeat stochastic matches over enough distinct depth and bot seeds to estimate expected payoff;
+4. repeat matches with enough different match IDs to estimate the average payoff;
 5. record actions, payoffs, simulation behavior, failures, and runtime statistics.
 
 The final tournament must not provide revision opportunities to the generating LLM.
@@ -652,12 +768,11 @@ Each tournament match should save:
 
 ```text
 match_id
+match_list_version
+randomness_format_version
 strategy_a_id
 strategy_b_id
 depth_stop_probability
-depth_seed
-bot_seed_a
-bot_seed_b
 sampled_max_depth
 action_a
 action_b
@@ -671,7 +786,10 @@ status_a
 status_b
 ```
 
-Use structured JSON or JSONL for logs.
+Use structured JSON or JSONL for logs. Normal run and match logs must not contain
+either master seed, a depth seed, or a bot key. Store the two masters only in the
+private archive described in Section 17. The public `match_id` connects a log
+row to one entry in the fixed match list.
 
 ## 25. Repository Layout
 
@@ -723,7 +841,7 @@ Resolve these before freezing the main experiment.
 1. Exact Haskell strategy type signature.
 2. Exact opponent-simulation API.
 3. General CPU, memory, and wall-clock limits beyond the adopted nesting cap.
-4. Randomness semantics beyond the adopted depth and per-bot streams.
+4. Whether the experiment needs random inputs beyond the adopted depth stream and bounded-integer bot sampler.
 5. Sandbox restrictions.
 6. Visible development baselines.
 7. Held-out reference strategies.

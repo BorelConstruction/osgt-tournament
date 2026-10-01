@@ -1,0 +1,160 @@
+module TournamentSeeds
+  ( DepthMasterSeed
+  , BotMasterSeed
+  , TournamentSeeds (..)
+  , MatchId (..)
+  , BotPosition (..)
+  , BotSeed
+  , parseDepthMasterSeedHex
+  , parseBotMasterSeedHex
+  , renderDepthMasterSeedHex
+  , renderBotMasterSeedHex
+  , deriveDepthSeed
+  , deriveBotSeed
+  , parseBotSeedHex
+  , botSeedBytes
+  ) where
+
+import Crypto.Hash.Algorithms (SHA256)
+import Crypto.MAC.HMAC (HMAC, hmac)
+import qualified Data.ByteArray as ByteArray
+import Data.Bits ((.&.), (.|.), shiftL, shiftR)
+import qualified Data.ByteString as ByteString
+import Data.ByteString (ByteString)
+import qualified Data.ByteString.Char8 as Char8
+import Data.Word (Word64, Word8)
+
+-- This module hides these constructors. Callers must use the parsing
+-- functions, which accept exactly 256 bits for each master seed.
+newtype DepthMasterSeed = DepthMasterSeed ByteString
+  deriving (Eq)
+
+newtype BotMasterSeed = BotMasterSeed ByteString
+  deriving (Eq)
+
+-- | The tournament has two secret seeds. One controls the chosen simulation
+-- depths. The other controls the random values given to bots. This type has no
+-- 'Show' instance. Code must call a named rendering function to convert either
+-- secret to text.
+data TournamentSeeds = TournamentSeeds
+  { tournamentDepthMasterSeed :: !DepthMasterSeed
+  , tournamentBotMasterSeed :: !BotMasterSeed
+  }
+  deriving (Eq)
+
+-- | A public number that identifies one match. Tournament setup code must give
+-- every new match a different number. Using the same number and the same
+-- tournament seeds again produces the same random choices.
+newtype MatchId = MatchId Word64
+  deriving (Eq, Ord, Show)
+
+data BotPosition = BotA | BotB
+  deriving (Eq, Show)
+
+newtype BotSeed = BotSeed ByteString
+
+parseDepthMasterSeedHex :: String -> Either String DepthMasterSeed
+parseDepthMasterSeedHex encoded =
+  fmap DepthMasterSeed (parseMasterSeedHex "depth master seed" encoded)
+
+parseBotMasterSeedHex :: String -> Either String BotMasterSeed
+parseBotMasterSeedHex encoded =
+  fmap BotMasterSeed (parseMasterSeedHex "bot master seed" encoded)
+
+renderDepthMasterSeedHex :: DepthMasterSeed -> String
+renderDepthMasterSeedHex (DepthMasterSeed bytes) = renderHex bytes
+
+renderBotMasterSeedHex :: BotMasterSeed -> String
+renderBotMasterSeedHex (BotMasterSeed bytes) = renderHex bytes
+
+-- | Calculate the 64-bit seed used to choose this match's simulation depth.
+-- HMAC-SHA256 produces 32 bytes. This function uses the first eight bytes and
+-- treats the first byte as the most significant one.
+deriveDepthSeed :: DepthMasterSeed -> MatchId -> Word64
+deriveDepthSeed (DepthMasterSeed master) matchId =
+  decodeWord64BigEndian . ByteString.take 8 $
+    derive master depthDerivationLabel matchId
+
+deriveBotSeed :: BotMasterSeed -> MatchId -> BotPosition -> BotSeed
+deriveBotSeed (BotMasterSeed master) matchId position =
+  BotSeed (derive master (botDerivationLabel position) matchId)
+
+-- | Read a fixed bot seed in tests that compare cryptographic output with
+-- expected values. Tournament code should calculate bot seeds from the secret
+-- bot master seed instead.
+parseBotSeedHex :: String -> Either String BotSeed
+parseBotSeedHex encoded =
+  fmap BotSeed (parseMasterSeedHex "bot seed" encoded)
+
+botSeedBytes :: BotSeed -> ByteString
+botSeedBytes (BotSeed bytes) = bytes
+
+derive :: ByteString -> ByteString -> MatchId -> ByteString
+derive master label (MatchId identifier) =
+  ByteArray.convert
+    (hmac master (label <> encodeWord64BigEndian identifier) :: HMAC SHA256)
+
+depthDerivationLabel :: ByteString
+depthDerivationLabel = Char8.pack "osgt/depth/v1"
+
+botDerivationLabel :: BotPosition -> ByteString
+botDerivationLabel BotA = Char8.pack "osgt/bot-a/v1"
+botDerivationLabel BotB = Char8.pack "osgt/bot-b/v1"
+
+encodeWord64BigEndian :: Word64 -> ByteString
+encodeWord64BigEndian value =
+  ByteString.pack
+    [ fromIntegral (value `shiftR` 56)
+    , fromIntegral (value `shiftR` 48)
+    , fromIntegral (value `shiftR` 40)
+    , fromIntegral (value `shiftR` 32)
+    , fromIntegral (value `shiftR` 24)
+    , fromIntegral (value `shiftR` 16)
+    , fromIntegral (value `shiftR` 8)
+    , fromIntegral value
+    ]
+
+decodeWord64BigEndian :: ByteString -> Word64
+decodeWord64BigEndian =
+  ByteString.foldl'
+    (\value byte -> (value `shiftL` 8) .|. fromIntegral byte)
+    0
+
+parseMasterSeedHex :: String -> String -> Either String ByteString
+parseMasterSeedHex label encoded
+  | length encoded /= encodedSeedLength =
+      Left (label ++ " must contain exactly 64 hexadecimal characters")
+  | otherwise = ByteString.pack <$> parsePairs encoded
+  where
+    parsePairs [] = Right []
+    parsePairs (high : low : rest) = do
+      highValue <- parseHexDigit label high
+      lowValue <- parseHexDigit label low
+      let byte = highValue `shiftL` 4 .|. lowValue
+      fmap (byte :) (parsePairs rest)
+    parsePairs _ =
+      Left (label ++ " must contain exactly 64 hexadecimal characters")
+
+parseHexDigit :: String -> Char -> Either String Word8
+parseHexDigit label character
+  | character >= '0' && character <= '9' =
+      Right (fromIntegral (fromEnum character - fromEnum '0'))
+  | character >= 'a' && character <= 'f' =
+      Right (fromIntegral (fromEnum character - fromEnum 'a' + 10))
+  | character >= 'A' && character <= 'F' =
+      Right (fromIntegral (fromEnum character - fromEnum 'A' + 10))
+  | otherwise = Left (label ++ " contains a non-hexadecimal character")
+
+renderHex :: ByteString -> String
+renderHex = concatMap renderByte . ByteString.unpack
+  where
+    renderByte byte =
+      [ hexDigits !! fromIntegral (byte `shiftR` 4)
+      , hexDigits !! fromIntegral (byte .&. 0x0f)
+      ]
+
+hexDigits :: String
+hexDigits = "0123456789abcdef"
+
+encodedSeedLength :: Int
+encodedSeedLength = 64

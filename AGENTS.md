@@ -8,6 +8,10 @@ and the questions that remain open. Read the README and relevant design notes
 when those files exist. Use the current task and recorded project decisions to
 determine what to implement.
 
+When editing, 
+do not contaminate PROJECT_INTENT.md with details. Those go to the specification \
+file.
+
 ## Repository scope
 
 This is the **Haskell tournament repository** for the SPAR project on whether

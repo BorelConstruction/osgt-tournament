@@ -16,7 +16,7 @@ source-repository head
 common common-settings
   default-language: Haskell2010
   ghc-options:      -Wall
-  build-depends:    base >=4.12 && <5
+  build-depends:    base >=4.13 && <5
 
 -- Named sublibraries are private by default. Only trusted components in this
 -- package depend on this one; external strategy packages use the public library.
@@ -24,11 +24,18 @@ library runner-internal
   import:           common-settings
   hs-source-dirs:   core
   exposed-modules:
+      BotRandomness
       Game
       Match
       Randomness
       Simulation
       Strategy
+      TournamentSeeds
+      UniformSampling
+  build-depends:
+      bytestring >=0.10.8 && <0.13
+    , crypton ==1.1.4
+    , ram >=0.20.1 && <0.23
 
 library
   import:           common-settings
@@ -36,9 +43,10 @@ library
   exposed-modules:  GameAPI
   build-depends:    runner-internal
 
--- These example submissions are compiled as Safe Haskell and can depend only
--- on the public API library. The trusted executable links their exported Bot
--- values to runner-internal separately.
+-- These example submissions use GameAPI and are compiled with Safe Haskell.
+-- They cannot directly import modules from runner-internal.
+-- The executable imports the submitted bots and passes them to the match
+-- runner provided by runner-internal.
 library example-submissions
   import:           common-settings
   hs-source-dirs:   submissions

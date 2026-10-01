@@ -5,11 +5,11 @@ module GameAPI
   , Bot
   , StrategyM
   , bot
-  , coin
+  , uniform
   , simulate
   ) where
 
 import Game (Action (..))
-import Randomness (coin)
+import Randomness (uniform)
 import Simulation (simulate)
 import Strategy (Bot, StrategyM, bot)
