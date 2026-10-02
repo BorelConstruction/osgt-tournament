@@ -6,9 +6,9 @@ Prisoner's Dilemma. A strategy may simulate an opponent through the public API,
 but it may not inspect the opponent's source code.
 
 The runner currently supports strategy execution, bounded random integers,
-simulation with a random depth limit, scoring, and repeatable matches. It does
-not yet provide the full tournament command-line tool or a complete sandbox for
-untrusted submissions.
+simulation with a random depth limit, scoring, repeatable matches, and an
+initial submission-compilation command. It does not yet provide the full
+tournament command-line tool.
 
 ## Build and run
 
@@ -23,6 +23,56 @@ cabal v2-run osgt-example
 
 The example uses fixed public test seeds. Do not use those seeds for a real
 tournament.
+
+## Validate a submission
+
+The initial validator accepts one UTF-8 `.hs` file. The file may have any base
+name, but it must declare `module Submission` and export a value named
+`submission` that GHC can use at type `GameAPI.Bot`. An explicit type signature
+is optional.
+
+Run it from this repository so it can use the public API package built by the
+same Cabal project:
+
+```text
+cabal run osgt -- validate path\to\strategy.hs
+cabal run osgt -- validate path\to\strategy.hs --json
+cabal run osgt -- validate path\to\strategy.hs --json --timeout-seconds 30
+```
+
+The default compiler timeout is 30 seconds. A zero-second timeout is accepted
+for testing. Human output begins with the status. JSON mode writes exactly one
+object to standard output:
+
+```json
+{"status":"accepted","diagnostics":[]}
+```
+
+`status` is one of `accepted`, `rejected`, `error`, or `timeout`;
+`diagnostics` is an ordered array of strings. Acceptance exits with code 0,
+source rejection with code 1, and checker errors or timeouts with code 2.
+Warnings are returned as diagnostics but do not cause rejection.
+
+The checker copies at most 1 MiB of the source, byte for byte, into a fresh
+temporary directory as `Submission.hs`. It compiles a trusted wrapper with
+GHC's `-fno-code` mode and never evaluates `submission`. Neighboring modules
+and submitted Cabal configuration are not loaded. Only `base` and the public
+`GameAPI` package are exposed; private runner modules and hidden constructors
+remain unavailable.
+
+Safe Haskell and package trust are enforced by the checker. Source
+`OPTIONS_GHC`/`OPTIONS` pragmas, CPP, unsafe or trustworthy mode, Template
+Haskell, quasiquotation, deferred-error requests, custom preprocessors, and
+compiler plugins are rejected before GHC starts. Other compatible `LANGUAGE`
+extensions are permitted.
+
+This first validator is **Windows-only**. It gives the compiler a wall-clock
+timeout and uses a Windows process job so termination includes compiler child
+processes. It does not impose a memory or CPU limit and does not provide an
+operating-system sandbox. In particular, acceptance establishes parsing,
+imports, type checking, and the listed compilation restrictions only. It does
+not establish linking, termination, runtime safety, or correct bot behavior.
+Run validation inside an external sandbox when submitted source is hostile.
 
 ## Write a strategy
 
@@ -129,9 +179,10 @@ match. Use this only when you intend to repeat an earlier run exactly.
 
 The example submissions compile against the small public API and cannot import
 the runner's private modules through their package dependencies. This is not a
-complete sandbox. The project still needs controls for filesystem, process,
-network, memory, CPU, and elapsed-time access before it can safely run hostile
-submissions.
+complete sandbox. The validation command narrows compiler inputs and applies a
+compiler timeout, but the project still needs operating-system controls for
+filesystem, process, network, memory, and CPU access before it can safely
+compile or run hostile submissions.
 
 See [PROJECT_INTENT.md](PROJECT_INTENT.md) for the research commitments and
 [osgt_design_spec.md](osgt_design_spec.md) for the exact API, random-number

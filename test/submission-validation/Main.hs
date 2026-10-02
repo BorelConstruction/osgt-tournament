@@ -1,0 +1,449 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module Main (main) where
+
+import Control.Exception
+  ( SomeException
+  , displayException
+  , throwIO
+  , try
+  )
+import Control.Monad (forM_, unless, when)
+import Data.Aeson (Value (Array, String), eitherDecodeStrict')
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BSC
+import Data.Char (isSpace, toUpper)
+import Data.Foldable (toList)
+import qualified Data.Map.Strict as Map
+import Data.Map.Strict (Map)
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
+import Paths_osgt_tournament (getDataFileName)
+import System.Directory
+  ( copyFile
+  , createDirectoryIfMissing
+  , doesFileExist
+  , findExecutable
+  , makeAbsolute
+  )
+import System.Environment (getEnvironment)
+import System.Exit (ExitCode (ExitFailure, ExitSuccess), exitFailure)
+import System.FilePath ((</>))
+import System.IO (hPutStrLn, stderr)
+import System.IO.Temp (withSystemTempDirectory)
+import System.Process
+  ( CreateProcess (cwd, env)
+  , proc
+  , readCreateProcessWithExitCode
+  )
+
+data TestContext = TestContext
+  { validatorExecutable :: FilePath
+  }
+
+data ValidationResult = ValidationResult
+  { validationStatus :: Text
+  , validationDiagnostics :: [Text]
+  , validationExitCode :: ExitCode
+  , validationStandardError :: String
+  }
+
+main :: IO ()
+main = do
+  outcome <- try runAllTests
+  case outcome of
+    Left exception -> do
+      hPutStrLn stderr ("Submission validation tests failed: " ++ displayException (exception :: SomeException))
+      exitFailure
+    Right () -> putStrLn "All submission validation tests passed."
+
+runAllTests :: IO ()
+runAllTests = do
+  validator <- requireExecutable "osgt"
+  _ <- requireExecutable "osgt-validation-hook"
+  let context = TestContext {validatorExecutable = validator}
+
+  forM_ acceptedFixtures $ \fixture ->
+    runNamed ("accepts " ++ fixture) $ do
+      source <- fixturePath fixture
+      result <- runJsonValidator context [] Nothing source []
+      assertValidation "accepted" result
+
+  runNamed "preserves compiler warnings on accepted submissions" $ do
+    source <- fixturePath "accept-warning.hs"
+    result <- runJsonValidator context [] Nothing source []
+    assertValidation "accepted" result
+    assertTrue
+      "the accepted warning fixture did not return a diagnostic"
+      (not (null (validationDiagnostics result)))
+
+  runNamed "keeps JSON progress on standard error" $ do
+    source <- fixturePath "accept-always-cooperate.hs"
+    result <- runJsonValidator context [] Nothing source []
+    assertValidation "accepted" result
+    assertTrue
+      "JSON validation produced no progress message on standard error"
+      (not (all isSpace (validationStandardError result)))
+
+  forM_ rejectedFixtures $ \fixture ->
+    runNamed ("rejects " ++ fixture) $ do
+      source <- fixturePath fixture
+      result <- runJsonValidator context [] Nothing source []
+      assertValidation "rejected" result
+
+  runNamed "rejects a compile hook without executing it" $
+    testCompileHookIsNotRun context
+  runNamed "accepts a UTF-8 BOM" $ testUtf8Bom context
+  runNamed "enforces the one-MiB source boundary" $ testSourceSizeBoundary context
+  runNamed "rejects invalid UTF-8" $ testInvalidUtf8 context
+  runNamed "requires the .hs extension" $ testSourceExtension context
+  runNamed "isolates compilation from neighboring files" $
+    testHostileWorkingDirectory context
+  runNamed "does not retain state between Submission files" $
+    testSequentialSubmissions context
+  runNamed "reports a zero-second compiler timeout" $ testTimeout context
+  runNamed "reports checker setup failures" $ testCheckerFailure context
+  runNamed "supports human-readable output" $ testHumanReadableOutput context
+
+acceptedFixtures :: [FilePath]
+acceptedFixtures =
+  [ "accept-always-cooperate.hs"
+  , "accept-inferred-type.hs"
+  , "accept-no-safe-pragma.hs"
+  , "accept-undefined.hs"
+  , "accept-safe-base-import.hs"
+  , "accept-language-extension.hs"
+  , "accept-pragma-text-in-comments.hs"
+  , "accept-pragma-text-in-string.hs"
+  , "accept-no-cpp.hs"
+  ]
+
+rejectedFixtures :: [FilePath]
+rejectedFixtures =
+  [ "reject-syntax.hs"
+  , "reject-missing-submission.hs"
+  , "reject-unexported-submission.hs"
+  , "reject-wrong-type.hs"
+  , "reject-wrong-module.hs"
+  , "reject-private-import.hs"
+  , "reject-hidden-constructor.hs"
+  , "reject-unsafe-perform-io.hs"
+  , "reject-defer-type-errors.hs"
+  , "reject-defer-typed-holes.hs"
+  , "reject-defer-out-of-scope-variables.hs"
+  , "reject-options-ghc.hs"
+  , "reject-options.hs"
+  , "reject-options-after-symbol-operator.hs"
+  , "reject-cpp.hs"
+  , "reject-multiline-cpp.hs"
+  , "reject-plugin.hs"
+  , "reject-unsafe-pragma.hs"
+  , "reject-trustworthy-pragma.hs"
+  , "reject-no-safe.hs"
+  , "reject-template-haskell.hs"
+  , "reject-quasi-quotes.hs"
+  , "reject-malformed-pragma.hs"
+  ]
+
+testCompileHookIsNotRun :: TestContext -> IO ()
+testCompileHookIsNotRun context =
+  withSystemTempDirectory "osgt-hook-sentinel" $ \temporaryDirectory -> do
+    source <- fixturePath "reject-preprocessor-hook.hs"
+    let sentinel = temporaryDirectory </> "hook-ran.txt"
+    result <-
+      runJsonValidator
+        context
+        [("OSGT_HOOK_SENTINEL", sentinel)]
+        Nothing
+        source
+        []
+    assertValidation "rejected" result
+    hookRan <- doesFileExist sentinel
+    assertTrue "the forbidden compiler hook was executed" (not hookRan)
+
+testUtf8Bom :: TestContext -> IO ()
+testUtf8Bom context =
+  withSystemTempDirectory "osgt-bom" $ \temporaryDirectory -> do
+    fixture <- fixturePath "accept-always-cooperate.hs"
+    sourceBytes <- BS.readFile fixture
+    let source = temporaryDirectory </> "Submission.hs"
+    BS.writeFile source (BS.concat [BS.pack [0xef, 0xbb, 0xbf], sourceBytes])
+    result <- runJsonValidator context [] Nothing source []
+    assertValidation "accepted" result
+
+testSourceSizeBoundary :: TestContext -> IO ()
+testSourceSizeBoundary context =
+  withSystemTempDirectory "osgt-source-size" $ \temporaryDirectory -> do
+    let maximumBytes = 1024 * 1024
+        exactSource = makeSourceOfSize maximumBytes
+        exactPath = temporaryDirectory </> "exactly-one-mib.hs"
+        oversizedPath = temporaryDirectory </> "over-one-mib.hs"
+    assertEqual "generated boundary source size" maximumBytes (BS.length exactSource)
+    BS.writeFile exactPath exactSource
+    BS.writeFile oversizedPath (BS.snoc exactSource 10)
+
+    exactResult <- runJsonValidator context [] Nothing exactPath []
+    assertValidation "accepted" exactResult
+    oversizedResult <- runJsonValidator context [] Nothing oversizedPath []
+    assertValidation "rejected" oversizedResult
+
+testInvalidUtf8 :: TestContext -> IO ()
+testInvalidUtf8 context =
+  withSystemTempDirectory "osgt-invalid-utf8" $ \temporaryDirectory -> do
+    let source = temporaryDirectory </> "invalid-utf8.hs"
+        validPrefix =
+          BSC.pack
+            "module Submission (submission) where\nimport GameAPI\nsubmission :: Bot\nsubmission = bot (const (pure C))\n-- invalid: "
+    BS.writeFile source (BS.snoc validPrefix 0xff)
+    result <- runJsonValidator context [] Nothing source []
+    assertValidation "rejected" result
+
+testSourceExtension :: TestContext -> IO ()
+testSourceExtension context =
+  withSystemTempDirectory "osgt-extension" $ \temporaryDirectory -> do
+    fixture <- fixturePath "accept-always-cooperate.hs"
+    let source = temporaryDirectory </> "Submission.txt"
+    copyFile fixture source
+    result <- runJsonValidator context [] Nothing source []
+    assertValidation "rejected" result
+
+testHostileWorkingDirectory :: TestContext -> IO ()
+testHostileWorkingDirectory context =
+  withSystemTempDirectory "osgt-neighbor-isolation" $ \temporaryDirectory -> do
+    let workingDirectory = temporaryDirectory </> "directory with spaces"
+        source = workingDirectory </> "chosen strategy with spaces.hs"
+    createDirectoryIfMissing True workingDirectory
+    fixture <- fixturePath "accept-always-cooperate.hs"
+    copyFile fixture source
+    originalBytes <- BS.readFile source
+
+    writeFile
+      (workingDirectory </> "Submission.hs")
+      "module Submission where\nthis is deliberately invalid\n"
+    writeFile
+      (workingDirectory </> "GameAPI.hs")
+      "module GameAPI where\ndata Bot = NeighborBot\n"
+    writeFile
+      (workingDirectory </> "CheckSubmission.hs")
+      "module CheckSubmission where\nimport MissingNeighborModule\n"
+    writeFile
+      (workingDirectory </> "cabal.project")
+      "this is not a valid cabal project file\n"
+
+    result <-
+      runJsonValidator
+        context
+        []
+        (Just workingDirectory)
+        source
+        []
+    assertValidation "accepted" result
+    finalBytes <- BS.readFile source
+    assertEqual "validator changed the submitted file" originalBytes finalBytes
+
+testSequentialSubmissions :: TestContext -> IO ()
+testSequentialSubmissions context =
+  withSystemTempDirectory "osgt-sequential" $ \temporaryDirectory -> do
+    let firstDirectory = temporaryDirectory </> "first"
+        secondDirectory = temporaryDirectory </> "second"
+        thirdDirectory = temporaryDirectory </> "third"
+        firstSource = firstDirectory </> "Submission.hs"
+        secondSource = secondDirectory </> "Submission.hs"
+        thirdSource = thirdDirectory </> "Submission.hs"
+    mapM_ (createDirectoryIfMissing True) [firstDirectory, secondDirectory, thirdDirectory]
+
+    accepted <- fixturePath "accept-always-cooperate.hs"
+    rejected <- fixturePath "reject-wrong-type.hs"
+    copyFile accepted firstSource
+    copyFile rejected secondSource
+    writeFile
+      thirdSource
+      "module Submission (submission) where\nimport GameAPI\nsubmission :: Bot\nsubmission = bot (const (pure D))\n"
+
+    firstResult <- runJsonValidator context [] Nothing firstSource []
+    assertValidation "accepted" firstResult
+    secondResult <- runJsonValidator context [] Nothing secondSource []
+    assertValidation "rejected" secondResult
+    thirdResult <- runJsonValidator context [] Nothing thirdSource []
+    assertValidation "accepted" thirdResult
+
+testTimeout :: TestContext -> IO ()
+testTimeout context = do
+  source <- fixturePath "accept-always-cooperate.hs"
+  result <-
+    runJsonValidator
+      context
+      []
+      Nothing
+      source
+      ["--timeout-seconds", "0"]
+  assertValidation "timeout" result
+
+testCheckerFailure :: TestContext -> IO ()
+testCheckerFailure context = do
+  source <- fixturePath "accept-always-cooperate.hs"
+  result <-
+    runJsonValidator
+      context
+      [("PATH", "")]
+      Nothing
+      source
+      []
+  assertValidation "error" result
+
+testHumanReadableOutput :: TestContext -> IO ()
+testHumanReadableOutput context = do
+  source <- fixturePath "accept-always-cooperate.hs"
+  (exitCode, standardOutput, standardError) <-
+    runValidatorProcess context [] Nothing ["validate", source]
+  assertEqual "human-readable accepted exit code" ExitSuccess exitCode
+  assertTrue
+    "human-readable validation produced no output"
+    (not (all isSpace (standardOutput ++ standardError)))
+
+makeSourceOfSize :: Int -> BS.ByteString
+makeSourceOfSize requestedSize
+  | paddingLength < 0 = error "source prefix exceeds requested test size"
+  | otherwise = BS.concat [prefix, BSC.pack "{-", BS.replicate paddingLength 32, BSC.pack "-}"]
+  where
+    prefix =
+      BSC.pack
+        "module Submission (submission) where\nimport GameAPI\nsubmission :: Bot\nsubmission = bot (const (pure C))\n"
+    paddingLength = requestedSize - BS.length prefix - 4
+
+runJsonValidator
+  :: TestContext
+  -> [(String, String)]
+  -> Maybe FilePath
+  -> FilePath
+  -> [String]
+  -> IO ValidationResult
+runJsonValidator context environmentOverrides workingDirectory source extraArguments = do
+  (exitCode, standardOutput, standardError) <-
+    runValidatorProcess
+      context
+      environmentOverrides
+      workingDirectory
+      (["validate", source, "--json"] ++ extraArguments)
+  decoded <-
+    case eitherDecodeStrict' (TextEncoding.encodeUtf8 (Text.pack standardOutput)) of
+      Left message ->
+        failTest
+          ( "validator stdout was not one JSON value: "
+              ++ message
+              ++ "\nstdout: "
+              ++ show standardOutput
+          )
+      Right value -> pure (value :: Map Text Value)
+  assertEqual
+    "JSON response keys"
+    ["diagnostics", "status"]
+    (Map.keys decoded)
+  statusValue <- requireMapValue "status" decoded
+  status <-
+    case statusValue of
+      String textValue -> pure textValue
+      _ -> failTest "JSON status was not a string"
+  diagnosticsValue <- requireMapValue "diagnostics" decoded
+  diagnostics <-
+    case diagnosticsValue of
+      Array values -> mapM requireDiagnosticString (toList values)
+      _ -> failTest "JSON diagnostics was not an array"
+  pure
+    ValidationResult
+      { validationStatus = status
+      , validationDiagnostics = diagnostics
+      , validationExitCode = exitCode
+      , validationStandardError = standardError
+      }
+
+runValidatorProcess
+  :: TestContext
+  -> [(String, String)]
+  -> Maybe FilePath
+  -> [String]
+  -> IO (ExitCode, String, String)
+runValidatorProcess context environmentOverrides workingDirectory arguments = do
+  inheritedEnvironment <- getEnvironment
+  let configuredEnvironment =
+        foldr setEnvironmentVariable inheritedEnvironment environmentOverrides
+      process =
+        (proc (validatorExecutable context) arguments)
+          { cwd = workingDirectory
+          , env = Just configuredEnvironment
+          }
+  readCreateProcessWithExitCode process ""
+
+setEnvironmentVariable :: (String, String) -> [(String, String)] -> [(String, String)]
+setEnvironmentVariable replacement@(name, _) variables =
+  replacement : filter (not . sameName . fst) variables
+  where
+    sameName candidate = map toUpper candidate == map toUpper name
+
+assertValidation :: Text -> ValidationResult -> IO ()
+assertValidation expectedStatus result = do
+  assertEqual
+    ("validation status; diagnostics were " ++ show (validationDiagnostics result))
+    expectedStatus
+    (validationStatus result)
+  assertEqual
+    "validation exit code"
+    (exitCodeForStatus expectedStatus)
+    (validationExitCode result)
+  when (expectedStatus /= "accepted") $
+    assertTrue
+      "a failed validation returned no diagnostics"
+      (not (null (validationDiagnostics result)))
+
+exitCodeForStatus :: Text -> ExitCode
+exitCodeForStatus status
+  | status == "accepted" = ExitSuccess
+  | status == "rejected" = ExitFailure 1
+  | status == "error" = ExitFailure 2
+  | status == "timeout" = ExitFailure 2
+  | otherwise = error ("unexpected test status: " ++ Text.unpack status)
+
+requireMapValue :: Text -> Map Text Value -> IO Value
+requireMapValue key values =
+  case Map.lookup key values of
+    Nothing -> failTest ("JSON response omitted " ++ Text.unpack key)
+    Just value -> pure value
+
+requireDiagnosticString :: Value -> IO Text
+requireDiagnosticString value =
+  case value of
+    String textValue -> pure textValue
+    _ -> failTest "JSON diagnostics contained a non-string value"
+
+fixturePath :: FilePath -> IO FilePath
+fixturePath fixture =
+  getDataFileName ("test" </> "submission-validation" </> "fixtures" </> fixture)
+
+requireExecutable :: String -> IO FilePath
+requireExecutable executableName = do
+  found <- findExecutable executableName
+  case found of
+    Nothing -> failTest ("could not find build tool on PATH: " ++ executableName)
+    Just path -> makeAbsolute path
+
+runNamed :: String -> IO () -> IO ()
+runNamed name action = do
+  putStrLn ("[validation] " ++ name)
+  outcome <- try action
+  case outcome of
+    Left exception ->
+      throwIO . userError $
+        name ++ ": " ++ displayException (exception :: SomeException)
+    Right () -> pure ()
+
+assertTrue :: String -> Bool -> IO ()
+assertTrue message condition = unless condition (failTest message)
+
+assertEqual :: (Eq value, Show value) => String -> value -> value -> IO ()
+assertEqual label expected actual =
+  unless (expected == actual) . failTest $
+    label ++ ": expected " ++ show expected ++ ", got " ++ show actual
+
+failTest :: String -> IO value
+failTest = ioError . userError

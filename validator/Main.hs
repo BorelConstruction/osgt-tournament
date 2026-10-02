@@ -1,0 +1,143 @@
+module Main (main) where
+
+import Control.Exception (SomeException, displayException, try)
+import Data.Char (ord)
+import Numeric (showHex)
+import SubmissionValidation
+  ( ValidationResult (..)
+  , ValidationStatus (..)
+  , validateSubmission
+  )
+import System.Environment (getArgs)
+import System.Exit (ExitCode (..), exitWith)
+import System.IO (hPutStrLn, stderr)
+import Text.Read (readMaybe)
+
+data OutputMode
+  = HumanOutput
+  | JsonOutput
+  deriving (Eq, Show)
+
+data Command = ValidateCommand
+  { commandPath :: FilePath
+  , commandOutputMode :: OutputMode
+  , commandTimeoutSeconds :: Int
+  }
+
+defaultTimeoutSeconds :: Int
+defaultTimeoutSeconds = 30
+
+main :: IO ()
+main = do
+  arguments <- getArgs
+  case parseCommand arguments of
+    Left message -> do
+      let mode = if "--json" `elem` arguments then JsonOutput else HumanOutput
+      emitResult mode (ValidationResult ValidationError [message, usage])
+      exitWith (ExitFailure 2)
+    Right command -> do
+      outcome <- try (runCommand command)
+      result <-
+        case outcome of
+          Left exception ->
+            pure
+              ( ValidationResult
+                  ValidationError
+                  ["validation checker failed: " ++ displayException (exception :: SomeException)]
+              )
+          Right validationResult -> pure validationResult
+      emitResult (commandOutputMode command) result
+      exitWith (statusExitCode (validationStatus result))
+
+runCommand :: Command -> IO ValidationResult
+runCommand command = do
+  hPutStrLn stderr ("Validating " ++ commandPath command)
+  validateSubmission (commandTimeoutSeconds command) (commandPath command)
+
+parseCommand :: [String] -> Either String Command
+parseCommand ("validate" : path : options) = do
+  (mode, timeoutSeconds) <- parseOptions HumanOutput defaultTimeoutSeconds options
+  pure
+    ValidateCommand
+      { commandPath = path
+      , commandOutputMode = mode
+      , commandTimeoutSeconds = timeoutSeconds
+      }
+parseCommand _ = Left "expected the validate command and one submission path"
+
+parseOptions :: OutputMode -> Int -> [String] -> Either String (OutputMode, Int)
+parseOptions mode timeoutSeconds [] = Right (mode, timeoutSeconds)
+parseOptions HumanOutput timeoutSeconds ("--json" : rest) =
+  parseOptions JsonOutput timeoutSeconds rest
+parseOptions JsonOutput _ ("--json" : _) = Left "--json may be specified only once"
+parseOptions mode _ ("--timeout-seconds" : value : rest) =
+  case readMaybe value :: Maybe Int of
+    Just seconds
+      | seconds >= 0
+          && seconds <= maxBound `div` 1000000 ->
+          parseOptions mode seconds rest
+    _ -> Left "--timeout-seconds requires a non-negative whole number"
+parseOptions _ _ ["--timeout-seconds"] =
+  Left "--timeout-seconds requires a value"
+parseOptions _ _ (option : _) = Left ("unknown option: " ++ option)
+
+usage :: String
+usage = "usage: osgt validate PATH [--json] [--timeout-seconds N]"
+
+emitResult :: OutputMode -> ValidationResult -> IO ()
+emitResult HumanOutput result = do
+  putStrLn (statusName (validationStatus result))
+  mapM_ putStrLn (validationDiagnostics result)
+emitResult JsonOutput result =
+  putStrLn
+    ( "{\"status\":\""
+        ++ statusName (validationStatus result)
+        ++ "\",\"diagnostics\":["
+        ++ commaSeparated (map jsonString (validationDiagnostics result))
+        ++ "]}"
+    )
+
+statusName :: ValidationStatus -> String
+statusName ValidationAccepted = "accepted"
+statusName ValidationRejected = "rejected"
+statusName ValidationError = "error"
+statusName ValidationTimeout = "timeout"
+
+statusExitCode :: ValidationStatus -> ExitCode
+statusExitCode ValidationAccepted = ExitSuccess
+statusExitCode ValidationRejected = ExitFailure 1
+statusExitCode ValidationError = ExitFailure 2
+statusExitCode ValidationTimeout = ExitFailure 2
+
+commaSeparated :: [String] -> String
+commaSeparated [] = ""
+commaSeparated [value] = value
+commaSeparated (value : rest) = value ++ "," ++ commaSeparated rest
+
+jsonString :: String -> String
+jsonString value = '"' : concatMap escapeJsonCharacter value ++ "\""
+
+escapeJsonCharacter :: Char -> String
+escapeJsonCharacter '"' = "\\\""
+escapeJsonCharacter '\\' = "\\\\"
+escapeJsonCharacter '\b' = "\\b"
+escapeJsonCharacter '\f' = "\\f"
+escapeJsonCharacter '\n' = "\\n"
+escapeJsonCharacter '\r' = "\\r"
+escapeJsonCharacter '\t' = "\\t"
+escapeJsonCharacter character
+  | codePoint < 0x20 = unicodeEscape codePoint
+  | codePoint <= 0x7e = [character]
+  | codePoint <= 0xffff = unicodeEscape codePoint
+  | otherwise =
+      let offset = codePoint - 0x10000
+          highSurrogate = 0xd800 + offset `div` 0x400
+          lowSurrogate = 0xdc00 + offset `mod` 0x400
+       in unicodeEscape highSurrogate ++ unicodeEscape lowSurrogate
+  where
+    codePoint = ord character
+
+unicodeEscape :: Int -> String
+unicodeEscape codePoint =
+  let hexadecimal = showHex codePoint ""
+   in "\\u" ++ replicate (4 - length hexadecimal) '0' ++ hexadecimal

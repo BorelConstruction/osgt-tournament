@@ -911,3 +911,62 @@ The supplied robust-program-equilibrium and recursive-joint-simulation papers mo
 - halting/nontermination;
 - probabilistic or structural termination mechanisms;
 - cooperation produced through simulation-based strategic dependence.
+
+## 29. Initial Submission Compilation Checker
+
+The first `osgt validate` implementation is deliberately limited to source
+format and compilation checking. It never links or evaluates a submitted bot.
+Its adopted contract is:
+
+- The command is
+  `cabal run osgt -- validate PATH [--json] [--timeout-seconds N]`; the default
+  compiler timeout is 30 seconds.
+- `PATH` names one UTF-8 `.hs` file no larger than 1 MiB. The original filename
+  is unrestricted. The checker copies its bytes unchanged into a new temporary
+  directory as `Submission.hs`, and does not load neighboring files or build
+  configuration.
+- The file declares `Submission` and exports `submission`. A trusted wrapper
+  assigns `Submission.submission` to `GameAPI.Bot`, so GHC—not source-text
+  matching—checks the name, export, and type. An explicit signature is not
+  required, and the value is not evaluated.
+- GHC runs with `-fno-code`, Haskell 2010 as the baseline language, enforced
+  Safe Haskell and package trust, and all deferred diagnostic forms disabled.
+  Exactly `base` and the package's public library unit are exposed. The public
+  unit is taken from the checker build's package database rather than adding
+  repository source directories to the import path.
+- All Safe-compatible `base` modules are available. Private runner modules and
+  the hidden `Bot` and `StrategyM` constructors remain unavailable.
+- A fail-closed lexical preflight rejects active `OPTIONS_GHC` and legacy
+  `OPTIONS` pragmas before GHC starts. It also rejects positive requests for
+  CPP, `Unsafe`, `Trustworthy`, `NoSafe`, deferred errors, Template Haskell,
+  Template Haskell quotes, and quasiquotation. The last three are excluded in
+  this version because compile-time metaprogramming is outside the validation
+  boundary. Ordinary compatible language extensions remain allowed.
+- Compiler stdout and stderr are drained concurrently. The checker retains at
+  most 1 MiB from each stream and reports truncation while continuing to drain
+  it, avoiding pipe deadlock. The submitted compile runs in a Windows process
+  job; a timeout terminates the compiler tree and removes the temporary files.
+- A normal submitted compilation failure is classified with an independent
+  compile of a small trusted bot under the same settings. If that probe passes,
+  the source is `rejected`; if the probe fails, the checker reports `error`
+  because the API/toolchain environment is broken. A submitted compile timeout
+  is reported immediately as `timeout`.
+- JSON output is exactly one object with string `status` and an ordered array of
+  string `diagnostics`. Status values are `accepted`, `rejected`, `error`, and
+  `timeout`. Exit codes are respectively 0, 1, 2, and 2. Warnings are retained
+  but do not reject an otherwise valid submission.
+
+This implementation supports Windows only. Linux process containment will be
+designed if the generation host requires it. The Windows job and timeout are
+cleanup mechanisms, not a security sandbox: compilation has no OS-enforced
+filesystem, network, memory, or CPU isolation. Therefore the caller must put
+the checker in an external sandbox before compiling hostile input. Acceptance
+means only that parsing, imports, type checking, and the stated restrictions
+passed; it does not prove linking, termination, or correct behavior.
+
+Exact dependency reproducibility is deferred until strategies are frozen. At
+that point the tournament process will select and record the compiler, rebuild
+the project, revalidate every frozen submission, and archive the Cabal plan and
+software versions. During strategy development the checker instead verifies
+that Cabal's selected compiler matches the one that built the checker and uses
+that build's exact public package unit.
