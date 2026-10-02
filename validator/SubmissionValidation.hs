@@ -105,6 +105,8 @@ outputByteLimit = 1024 * 1024
 environmentCommandTimeoutSeconds :: Int
 environmentCommandTimeoutSeconds = 30
 
+-- | Validate one source file without linking or running it. Check its size and
+-- pragmas, then typecheck a generated wrapper against only the approved API.
 validateSubmission :: Int -> FilePath -> IO ValidationResult
 validateSubmission timeoutSeconds sourcePath
   | os /= "mingw32" =
@@ -141,6 +143,8 @@ validateSubmission timeoutSeconds sourcePath
                     "CheckSubmission.hs"
                 classifyCompilation timeoutSeconds temporaryDirectory toolchain submissionResult
 
+-- | Read at most one byte beyond the source limit, rejecting oversized input
+-- without loading it all, and require UTF-8 so pragma scanning is unambiguous.
 readBoundedSource :: FilePath -> IO (Either ValidationResult (ByteString, String))
 readBoundedSource path = do
   absolutePath <- makeAbsolute path
@@ -177,6 +181,8 @@ readBoundedSource path = do
                 )
             Right sourceText -> pure (Right (bytes, T.unpack sourceText))
 
+-- | Convert a compiler outcome into a validation result. On compilation failure,
+-- compile a known-good bot to distinguish rejection from a broken toolchain.
 classifyCompilation
   :: Int
   -> FilePath
@@ -232,12 +238,16 @@ classifyCompilation timeoutSeconds temporaryDirectory toolchain submissionResult
                 )
             )
 
+-- | Create a fresh directory and fail if it already exists, so the trusted probe
+-- cannot accidentally reuse files from an earlier compilation.
 createDirectoryChecked :: FilePath -> IO ()
 createDirectoryChecked path = do
   alreadyExists <- doesDirectoryExist path
   when alreadyExists (ioError (userError ("temporary path already exists: " ++ path)))
   createDirectory path
 
+-- | Locate the checker's own repository by walking upward from its executable.
+-- Deliberately ignore the caller's directory, which may contain untrusted files.
 findProjectRoot :: IO FilePath
 findProjectRoot = do
   executablePath <- getExecutablePath
@@ -257,6 +267,8 @@ findProjectRoot = do
     containsProjectFile directory =
       doesFileExist (directory </> "osgt-tournament.cabal")
 
+-- | Ask Cabal for the matching compiler and package store, verify the exact GHC
+-- version, and locate the built public GameAPI package plus its base dependency.
 discoverToolchain :: FilePath -> IO Toolchain
 discoverToolchain projectRoot = do
   cabalPath <- requireExecutable "cabal"
@@ -339,6 +351,8 @@ discoverToolchain projectRoot = do
       , toolchainBaseUnitId = packageBaseUnitId (snd localPackage)
       }
 
+-- | Search candidate package databases for exactly one exposed GameAPI package,
+-- returning its database and the exact package identifiers GHC must expose.
 findPublicPackage :: [FilePath] -> IO (FilePath, PackageDescription)
 findPublicPackage candidates = do
   existingCandidates <- filterM doesDirectoryExist candidates
@@ -360,6 +374,8 @@ findPublicPackage candidates = do
                 ("multiple public GameAPI packages found in " ++ packageDb)
             )
 
+-- | Scan one GHC package database and retain registrations for the public
+-- GameAPI library.
 readPublicDescriptions :: FilePath -> IO [PackageDescription]
 readPublicDescriptions packageDb = do
   entries <- getDirectoryContents packageDb
@@ -370,6 +386,8 @@ readPublicDescriptions packageDb = do
         ]
   mapMaybe id <$> mapM readPublicDescription configurationFiles
 
+-- | Parse one installed-package registration. For the exposed GameAPI library,
+-- extract its unit identifier and its single exact base dependency.
 readPublicDescription :: FilePath -> IO (Maybe PackageDescription)
 readPublicDescription path = do
   contents <- decodeOutput <$> BS.readFile path
@@ -409,6 +427,8 @@ requireConfigurationField path name fields =
     Just value | not (null value) -> pure value
     _ -> ioError (userError ("missing " ++ name ++ " field in " ++ path))
 
+-- | Parse the simple key-value report produced by `cabal path` during
+-- toolchain discovery.
 parseKeyValueLines :: String -> [(String, String)]
 parseKeyValueLines = mapMaybe parseLine . lines
   where
@@ -417,6 +437,8 @@ parseKeyValueLines = mapMaybe parseLine . lines
         (name, ':' : value) -> Just (trim name, trim value)
         _ -> Nothing
 
+-- | Parse the colon-separated, possibly continued fields used in GHC package
+-- registration files.
 parseCabalFields :: String -> [(String, String)]
 parseCabalFields = reverse . finish . foldl addLine (Nothing, []) . lines
   where
@@ -437,6 +459,8 @@ parseCabalFields = reverse . finish . foldl addLine (Nothing, []) . lines
     appendWords left "" = left
     appendWords left right = left ++ " " ++ right
 
+-- | Run GHC only far enough to parse and typecheck the submission wrapper, using
+-- Safe Haskell and exposing only the exact approved GameAPI and base packages.
 runCompiler :: Int -> FilePath -> Toolchain -> FilePath -> IO ProcessResult
 runCompiler timeoutSeconds workingDirectory Toolchain {toolchainCompiler, toolchainStorePackageDb, toolchainLocalPackageDb, toolchainPublicUnitId, toolchainBaseUnitId} sourceFile = do
   environment <- sanitizedEnvironment
@@ -492,16 +516,22 @@ runCompiler timeoutSeconds workingDirectory Toolchain {toolchainCompiler, toolch
            ]
     )
 
+-- | Trust ghc-internal on GHC 9.10+, where base's implementation modules live,
+-- so package-trust checking can accept imports from the public base package.
 ghcInternalTrustArguments :: [String]
 ghcInternalTrustArguments
   | compilerVersion >= makeVersion [9, 10] = ["-trust", "ghc-internal"]
   | otherwise = []
 
+-- | Disable GHC 9.10+'s umbrella deferred-diagnostics mode so source errors
+-- cannot be postponed and mistaken for successful validation.
 deferDiagnosticsArguments :: [String]
 deferDiagnosticsArguments
   | compilerVersion >= makeVersion [9, 10] = ["-fno-defer-diagnostics"]
   | otherwise = []
 
+-- | Run a command in a Windows process job, draining both output streams while
+-- it runs and terminating the job if the configured timeout expires.
 runCapturedProcess
   :: Int
   -> FilePath
@@ -541,6 +571,8 @@ runCapturedProcess timeoutSeconds workingDirectory environment executable argume
         , use_process_jobs = True
         }
 
+-- | Drain a process pipe to EOF so the child cannot block, retaining only the
+-- first 1 MiB and recording whether later output was discarded.
 captureHandle :: Handle -> IO CapturedOutput
 captureHandle handle = go [] 0 False
   where
@@ -563,6 +595,8 @@ captureHandle handle = go [] 0 False
                 wasTruncated || BS.length keptChunk < BS.length chunk
           go nextChunks nextKeptBytes nextWasTruncated
 
+-- | Return stdout from a required setup command, or abort validation with its
+-- bounded diagnostics when the command fails or times out.
 requireSuccessfulEnvironmentCommand :: String -> ProcessResult -> IO ByteString
 requireSuccessfulEnvironmentCommand label result =
   case result of
@@ -583,17 +617,23 @@ requireSuccessfulEnvironmentCommand label result =
             (label ++ " timed out" ++ diagnosticSuffix standardOutput standardError)
         )
 
+-- Add any captured setup-command output to the exception message that explains
+-- why validator initialization failed.
 diagnosticSuffix :: CapturedOutput -> CapturedOutput -> String
 diagnosticSuffix standardOutput standardError =
   case compilerDiagnostics standardOutput standardError of
     [] -> ""
     diagnostics -> ": " ++ intercalate " | " diagnostics
 
+-- | Convert captured compiler output into diagnostic lines, reporting stderr
+-- first and preserving an explicit marker when either stream was truncated.
 compilerDiagnostics :: CapturedOutput -> CapturedOutput -> [String]
 compilerDiagnostics standardOutput standardError =
   streamDiagnostics "stderr" standardError
     ++ streamDiagnostics "stdout" standardOutput
 
+-- Label diagnostics so an environment error can distinguish the submitted
+-- compile from the known-good probe compile.
 prefixedDiagnostics
   :: String
   -> CapturedOutput
@@ -602,6 +642,8 @@ prefixedDiagnostics
 prefixedDiagnostics label standardOutput standardError =
   map ((label ++ ": ") ++) (compilerDiagnostics standardOutput standardError)
 
+-- | Split one captured stream into nonempty diagnostic lines and append a
+-- diagnostic when its retained output reached the limit.
 streamDiagnostics :: String -> CapturedOutput -> [String]
 streamDiagnostics streamName output =
   filter (not . null) (lines (decodeOutput (capturedBytes output)))
@@ -609,9 +651,13 @@ streamDiagnostics streamName output =
        | capturedWasTruncated output
        ]
 
+-- | Decode tool output leniently so malformed diagnostic bytes cannot crash the
+-- checker while it is reporting a compilation failure.
 decodeOutput :: ByteString -> String
 decodeOutput = T.unpack . TE.decodeUtf8With TEE.lenientDecode
 
+-- | Preserve the caller's environment except variables that can inject GHC
+-- options, package databases, or runtime-system settings into validation.
 sanitizedEnvironment :: IO [(String, String)]
 sanitizedEnvironment = do
   environment <- getEnvironment
@@ -621,6 +667,8 @@ sanitizedEnvironment = do
       map toLower name
         `elem` ["ghc_options", "ghc_environment", "ghc_package_path", "ghcrts"]
 
+-- Find a required program on PATH and return a normalized absolute path suitable
+-- for argument-list process invocation.
 requireExecutable :: String -> IO FilePath
 requireExecutable name = do
   executable <- findExecutable name
@@ -628,6 +676,8 @@ requireExecutable name = do
     Nothing -> ioError (userError ("required executable is unavailable: " ++ name))
     Just path -> canonicalizePath path
 
+-- | Prefer a version-suffixed GHC matching the checker build, falling back to
+-- the generic ghc executable whose exact version is verified before use.
 findBuildCompiler :: IO FilePath
 findBuildCompiler = do
   let versionedName = compilerName ++ "-" ++ showVersion checkerCompilerVersion
@@ -646,6 +696,8 @@ checkerCompilerVersion = fullCompilerVersion
 checkerCompilerVersion = compilerVersion
 #endif
 
+-- List a path and each of its parent directories so trusted project metadata
+-- can be found relative to the validator executable.
 ancestors :: FilePath -> [FilePath]
 ancestors path
   | parent == path = [path]
@@ -659,6 +711,8 @@ trim = reverse . dropWhile isSpace . reverse . dropWhile isSpace
 secondsToMicroseconds :: Int -> Int
 secondsToMicroseconds seconds = seconds * 1000000
 
+-- This generated module forces Submission.submission to be exported and have
+-- exactly the public Bot type, while never evaluating the value.
 wrapperSource :: String
 wrapperSource =
   unlines
@@ -671,6 +725,8 @@ wrapperSource =
     , "checkedBot = Submission.submission"
     ]
 
+-- This known-good bot checks whether a failed submission compile was really a
+-- source rejection or instead a broken compiler/package environment.
 trustedProbeSource :: String
 trustedProbeSource =
   unlines
