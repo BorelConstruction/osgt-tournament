@@ -86,6 +86,9 @@ runAllTests = do
       "JSON validation produced no progress message on standard error"
       (not (all isSpace (validationStandardError result)))
 
+  runNamed "reports the first forbidden pragma marker" $
+    testPragmaMarkerDiagnostic context
+
   forM_ rejectedFixtures $ \fixture ->
     runNamed ("rejects " ++ fixture) $ do
       source <- fixturePath fixture
@@ -113,10 +116,8 @@ acceptedFixtures =
   , "accept-no-safe-pragma.hs"
   , "accept-undefined.hs"
   , "accept-safe-base-import.hs"
-  , "accept-language-extension.hs"
-  , "accept-pragma-text-in-comments.hs"
-  , "accept-pragma-text-in-string.hs"
-  , "accept-no-cpp.hs"
+  , "accept-haskell2010-syntax.hs"
+  , "accept-warning.hs"
   ]
 
 rejectedFixtures :: [FilePath]
@@ -132,9 +133,12 @@ rejectedFixtures =
   , "reject-defer-type-errors.hs"
   , "reject-defer-typed-holes.hs"
   , "reject-defer-out-of-scope-variables.hs"
+  , "reject-no-cpp.hs"
   , "reject-options-ghc.hs"
   , "reject-options.hs"
   , "reject-options-after-symbol-operator.hs"
+  , "reject-pragma-text-in-comments.hs"
+  , "reject-pragma-text-in-string.hs"
   , "reject-cpp.hs"
   , "reject-multiline-cpp.hs"
   , "reject-plugin.hs"
@@ -161,6 +165,22 @@ testCompileHookIsNotRun context =
     assertValidation "rejected" result
     hookRan <- doesFileExist sentinel
     assertTrue "the forbidden compiler hook was executed" (not hookRan)
+
+testPragmaMarkerDiagnostic :: TestContext -> IO ()
+testPragmaMarkerDiagnostic context = do
+  source <- fixturePath "reject-pragma-text-in-comments.hs"
+  result <- runJsonValidator context [] Nothing source []
+  assertValidation "rejected" result
+  assertTrue
+    "the pragma rejection did not report the first marker location"
+    (
+      any
+        (
+          Text.isInfixOf
+            "source pragmas are not permitted: found `{-#` at line 6, column 4"
+        )
+        (validationDiagnostics result)
+    )
 
 testUtf8Bom :: TestContext -> IO ()
 testUtf8Bom context =

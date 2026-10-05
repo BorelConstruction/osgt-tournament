@@ -1,8 +1,8 @@
-{-# LANGUAGE Safe, BlockArguments #-}
+{-# LANGUAGE NoCPP #-}
 
 module Submission (submission) where
 
 import GameAPI
 
 submission :: Bot
-submission = bot \_ -> pure C
+submission = bot (const (pure C))

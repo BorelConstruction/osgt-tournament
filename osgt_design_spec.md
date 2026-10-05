@@ -936,12 +936,12 @@ Its adopted contract is:
   repository source directories to the import path.
 - All Safe-compatible `base` modules are available. Private runner modules and
   the hidden `Bot` and `StrategyM` constructors remain unavailable.
-- A fail-closed lexical preflight rejects active `OPTIONS_GHC` and legacy
-  `OPTIONS` pragmas before GHC starts. It also rejects positive requests for
-  CPP, `Unsafe`, `Trustworthy`, `NoSafe`, deferred errors, Template Haskell,
-  Template Haskell quotes, and quasiquotation. The last three are excluded in
-  this version because compile-time metaprogramming is outside the validation
-  boundary. Ordinary compatible language extensions remain allowed.
+- Before GHC starts, a fail-closed text preflight rejects any submitted UTF-8
+  source containing the literal character sequence `{-#`, including in code,
+  comments, string or character literals, and malformed text. Therefore no
+  source pragma of any kind, including `LANGUAGE`, is permitted and submissions
+  cannot request language extensions; Haskell 2010 remains the fixed language
+  baseline while Safe Haskell and package trust remain enforced by the checker.
 - Compiler stdout and stderr are drained concurrently. The checker retains at
   most 1 MiB from each stream and reports truncation while continuing to drain
   it, avoiding pipe deadlock. The submitted compile runs in a Windows process

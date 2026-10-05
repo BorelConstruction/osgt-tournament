@@ -60,11 +60,12 @@ and submitted Cabal configuration are not loaded. Only `base` and the public
 `GameAPI` package are exposed; private runner modules and hidden constructors
 remain unavailable.
 
-Safe Haskell and package trust are enforced by the checker. Source
-`OPTIONS_GHC`/`OPTIONS` pragmas, CPP, unsafe or trustworthy mode, Template
-Haskell, quasiquotation, deferred-error requests, custom preprocessors, and
-compiler plugins are rejected before GHC starts. Other compatible `LANGUAGE`
-extensions are permitted.
+The checker fixes submissions to Haskell 2010 syntax and enforces Safe Haskell
+and package trust. Before GHC starts, it rejects any submitted UTF-8 source
+containing the literal character sequence `{-#`, including in code, comments,
+string or character literals, and malformed text. Thus no source pragma of any
+kind, including `LANGUAGE`, is permitted; submissions cannot request language
+extensions.
 
 This first validator is **Windows-only**. It gives the compiler a wall-clock
 timeout and uses a Windows process job so termination includes compiler child
@@ -81,12 +82,15 @@ A submission imports `GameAPI` and exports a `Bot`. The public API provides
 
 ```haskell
 submission :: Bot
-submission = bot $ \opponent -> do
-  observed <- simulate opponent submission
-  choice <- uniform 2
-  case observed of
-    Nothing -> pure (if choice == 0 then C else D)
-    Just action -> pure action
+submission =
+  bot
+    (\opponent -> do
+      observed <- simulate opponent submission
+      choice <- uniform 2
+      case observed of
+        Nothing -> pure (if choice == 0 then C else D)
+        Just action -> pure action
+    )
 ```
 
 `uniform n` requires `n > 0` and returns an integer from `0` through `n - 1`.

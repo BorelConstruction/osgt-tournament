@@ -1,5 +1,3 @@
-{-# LANGUAGE Safe #-}
-
 module Submission (submission) where
 
 import GameAPI (Bot)
