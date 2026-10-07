@@ -1,8 +1,15 @@
 module Main (main) where
 
 import Control.Exception (SomeException, displayException, try)
+import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.Char (ord)
 import Numeric (showHex)
+import SubmissionBenchmarks
+  ( benchmarkExitCode
+  , encodeBaselineReport
+  , infrastructureErrorReport
+  , runBaselines
+  )
 import SubmissionValidation
   ( ValidationResult (..)
   , ValidationStatus (..)
@@ -30,6 +37,12 @@ defaultTimeoutSeconds = 30
 main :: IO ()
 main = do
   arguments <- getArgs
+  case arguments of
+    "baselines" : baselineArguments -> runBaselinesCommand baselineArguments
+    _ -> runValidationCommand arguments
+
+runValidationCommand :: [String] -> IO ()
+runValidationCommand arguments =
   case parseCommand arguments of
     Left message -> do
       let mode = if "--json" `elem` arguments then JsonOutput else HumanOutput
@@ -48,6 +61,36 @@ main = do
           Right validationResult -> pure validationResult
       emitResult (commandOutputMode command) result
       exitWith (statusExitCode (validationStatus result))
+
+runBaselinesCommand :: [String] -> IO ()
+runBaselinesCommand arguments = do
+  report <-
+    case parseBaselinesArguments arguments of
+      Left message ->
+        pure
+          (infrastructureErrorReport (message ++ "; " ++ baselinesUsage))
+      Right (path, includeMatches) -> do
+        outcome <- try (runBaselines includeMatches path)
+        case outcome of
+          Left exception ->
+            pure
+              ( infrastructureErrorReport
+                  ( "baseline evaluation failed: "
+                      ++ displayException (exception :: SomeException)
+                  )
+              )
+          Right result -> pure result
+  LBS8.putStrLn (encodeBaselineReport report)
+  exitWith (benchmarkExitCode report)
+
+parseBaselinesArguments :: [String] -> Either String (FilePath, Bool)
+parseBaselinesArguments [path] = Right (path, False)
+parseBaselinesArguments [path, "--include-matches"] = Right (path, True)
+parseBaselinesArguments [_path, option] = Left ("unknown option: " ++ option)
+parseBaselinesArguments _ = Left "expected one submission path"
+
+baselinesUsage :: String
+baselinesUsage = "usage: osgt baselines PATH [--include-matches]"
 
 runCommand :: Command -> IO ValidationResult
 runCommand command = do

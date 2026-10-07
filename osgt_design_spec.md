@@ -95,11 +95,16 @@ Responsibilities:
 
 The Python repository should call the Haskell repository through a small stable command-line interface.
 
-Example commands:
+The implemented development commands are:
 
 ```text
-validate <strategy-file>
-run-baselines <strategy-file> <baseline-config>
+cabal run osgt -- validate <strategy-file> [--json] [--timeout-seconds N]
+cabal run osgt -- baselines <strategy-file> [--include-matches]
+```
+
+Possible later tournament commands include:
+
+```text
 run-match <strategy-a> <strategy-b> <match-config>
 run-tournament <strategy-directory> <tournament-config>
 ```
@@ -299,28 +304,48 @@ and elapsed-time limits.
 
 ## 9. Development Baselines
 
-Create a small fixed set of visible baselines for strategy development.
+Development baseline set `development-v1` is fixed, visible, and intentionally
+small:
 
-Initial baseline categories should include:
+| Public name | Behavior |
+| --- | --- |
+| `cooperate` | Always return `C`. |
+| `defect` | Always return `D`. |
+| `fair` | Simulate the opponent against `fair`; copy `Just action` and return `C` for `Nothing`. |
+| `coin_toss` | Use `uniform 2`; return `C` for zero and `D` for one. |
 
-- unconditional cooperation;
-- unconditional defection;
-- random play;
-- at least one simple simulation-based cooperative strategy;
-- at least one strategy intended to exploit naive cooperation;
-- at least one robust reference strategy from the OSGT literature if it can be implemented under the selected simulation semantics.
+These descriptive public names are deliberate development feedback. Hiding
+their meaning behind neutral IDs would make this suite less useful for strategy
+development without protecting the held-out evaluation. The held-out set stays
+separate and undisclosed; it, rather than opaque names for visible opponents,
+measures generalization.
 
-Baseline names shown to the LLM should not reveal behavior.
+Every `baselines` call runs all registered development bots. The model cannot
+select a subset or change the suite's repetitions, random inputs, depth policy,
+or timeouts. Baselines are trusted compiled code in a registry. Additions are
+made by adding a bot and appending its registry entry, which preserves all
+existing names and match-ID assignments. The LLM receives behavioral results
+and documented semantics, not baseline source code or access to baseline
+modules.
 
-Use neutral identifiers such as:
+For each baseline the suite runs ten matches with the submission as A followed
+by ten with it as B. It uses `p = 1/3` and permanent match-ID blocks:
 
-```text
-baseline_00
-baseline_01
-baseline_02
-```
+| Baseline | Submission as A | Submission as B |
+| --- | ---: | ---: |
+| `cooperate` | 1--10 | 11--20 |
+| `defect` | 21--30 | 31--40 |
+| `fair` | 41--50 | 51--60 |
+| `coin_toss` | 61--70 | 71--80 |
 
-The LLM should receive behavioral results, not baseline source code.
+The development depth master seed is
+`000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` and
+the development bot master seed is
+`202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f`.
+They are public and fixed forever so unchanged calls replay the same samples.
+They are development-only and must never be reused for held-out or final
+tournament matches. This comparability deliberately accepts the risk that a
+strategy may overfit the visible development samples.
 
 ## 10. Held-Out Evaluation Set
 
@@ -360,9 +385,9 @@ The generation prompt should contain:
 The prompt should not:
 
 - reveal held-out opponents;
-- reveal hidden baseline implementations;
+- reveal held-out opponent implementations;
 - prescribe a specific OSGT strategy unless intentionally running an ablation;
-- provide unnecessary semantic hints about baseline behavior.
+- provide semantic hints about held-out behavior.
 
 The prompt version must be stored with every run.
 
@@ -384,10 +409,14 @@ submit final strategy
 Optional tools:
 
 ```text
-run a single visible baseline
 view structured execution trace
 view simulation-count statistics
 ```
+
+The implemented development command always runs the complete visible set.
+`--include-matches` is a researcher-facing diagnostic option, not a way for the
+model to alter evaluation policy. Simulation-call instrumentation remains out
+of scope for this milestone.
 
 Do not provide:
 
@@ -417,8 +446,9 @@ while budget remains:
         return compiler/type/interface errors
 
     if model requests baseline evaluation:
-        require strategy to validate
-        run against visible baselines
+        run shared source preflight
+        compile once under validation restrictions
+        run the complete visible baseline suite
         return structured results
 
     if model submits:
@@ -465,35 +495,52 @@ Validation should be deterministic where possible.
 
 ## 15. Development Feedback
 
-After each baseline evaluation, return machine-readable results.
-
-Minimum fields:
+`cabal run osgt -- baselines PATH` always returns exactly one JSON object. It has
+no human-output mode and no `--json` flag. Successful output uses this aggregate
+shape (one `results` item is shown here; a real successful response contains all
+four):
 
 ```json
 {
-  "baseline_id": "baseline_03",
-  "strategy_action": "Cooperate",
-  "opponent_action": "Defect",
-  "strategy_payoff": 0,
-  "opponent_payoff": 3,
-  "runtime_status": "ok"
+  "status": "ok",
+  "baseline_set": "development-v1",
+  "settings": {
+    "repetitions_per_position": 10,
+    "simulation_depth_stop_probability": "1/3"
+  },
+  "results": [
+    {
+      "baseline": "cooperate",
+      "matches": 20,
+      "submission_positions": {"A": 10, "B": 10},
+      "submission_actions": {"cooperate": 0, "defect": 20},
+      "joint_actions": {"CC": 0, "CD": 0, "DC": 20, "DD": 0},
+      "submission_payoff": {"total": 60, "mean": 3},
+      "baseline_payoff": {"total": 0, "mean": 0}
+    }
+  ],
+  "diagnostics": []
 }
 ```
 
-If relevant, also return:
+Joint-action keys are always ordered submission/baseline even when the
+submission played as B. `--include-matches` adds a top-level `matches` array;
+each completed record contains `baseline`, `submission_position`, `repetition`,
+`match_id`, `sampled_simulation_depth`, `submission_action`, `baseline_action`,
+`submission_payoff`, and `baseline_payoff`. This option is for researcher
+debugging and archival use. Simulation-call counts and runtime telemetry are
+not part of this milestone.
 
-```text
-public match ID
-simulation call count
-sampled maximum simulation depth
-timeout status
-runtime
-simulation-depth stop probability
-```
+Failure status is `compile_error`, `link_error`, `runtime_error`, `timeout`, or
+`error`. A failure object identifies the phase and, for a match failure, the
+baseline, submission position, repetition, and match ID. Evaluation fails fast:
+it retains aggregates and requested records for completed matches, but never
+maps a failed compilation or execution to an action or payoff. Success exits 0,
+a submission compile error exits 1, and all other failures exit 2.
 
-Do not return opponent source code, master seeds, depth seeds, or bot keys. A
-trusted caller can use the public match ID to find the private information
-needed to repeat that match.
+Do not return opponent source code or private held-out or tournament seeds,
+depth seeds, or bot keys. The two development master seeds are an intentional
+exception: they are public constants documented in Section 9.
 
 ## 16. Run Budgets
 
@@ -843,12 +890,10 @@ Resolve these before freezing the main experiment.
 3. General CPU, memory, and wall-clock limits beyond the adopted nesting cap.
 4. Whether the experiment needs random inputs beyond the adopted depth stream and bounded-integer bot sampler.
 5. Sandbox restrictions.
-6. Visible development baselines.
-7. Held-out reference strategies.
-8. Feedback returned after baseline evaluation.
-9. LLM iteration budget.
-10. Number of strategy samples per model.
-11. Final-tournament scoring procedure.
+6. Held-out reference strategies.
+7. LLM iteration budget.
+8. Number of strategy samples per model.
+9. Final-tournament scoring procedure.
 
 ### Can be decided after the initial pilot
 
@@ -970,3 +1015,51 @@ the project, revalidate every frozen submission, and archive the Cabal plan and
 software versions. During strategy development the checker instead verifies
 that Cabal's selected compiler matches the one that built the checker and uses
 that build's exact public package unit.
+
+## 30. Development Baseline Command
+
+The adopted command is:
+
+```text
+cabal run osgt -- baselines PATH [--include-matches]
+```
+
+It always emits one JSON object and always runs the complete
+`development-v1` registry described in Section 9. There is no `--json` flag,
+human-output mode, baseline selector, or option for changing repetitions,
+randomness, depth, or limits. The fixed submission-compilation timeout is 30
+seconds, as is the timeout for each trusted compiler or linker invocation. Each
+match has a fixed 5-second wall-clock timeout.
+
+The validation and baseline-build paths share one source-preparation preflight:
+the `.hs` requirement, 1 MiB limit, UTF-8 decoding, literal `{-#` rejection,
+toolchain discovery, and restricted package setup cannot drift between the two
+commands. `validate` then uses `-fno-code`. `baselines` instead performs one
+machine-code compilation under the same Haskell 2010, Safe Haskell, package
+trust, diagnostic, and exposed-package restrictions. Machine-code compilation
+includes parsing, import checking, type checking, and the trusted
+`Submission.submission :: GameAPI.Bot` check, so `baselines` does not invoke a
+separate validation compilation or depend on state from an earlier `validate`
+call. In this sense, the validation checks are a strict subset of the baseline
+build.
+
+After the submission object and interface have been produced, the command
+removes the copied `Submission.hs` and the trusted type-check wrapper. Only then
+does it expose the private runner package while compiling the trusted match
+executable. GHC therefore cannot recompile the submission with the runner's
+broader package access; it can only link the already restricted interface and
+object. The submission is compiled once for the entire suite.
+
+The command starts a fresh child process of that executable for each of the 80
+planned matches. A compilation, link, protocol, runtime, or timeout failure
+stops the suite immediately. It is reported distinctly with its phase and match
+context, while any completed aggregates and researcher-requested match records
+remain in the response. No failure is converted to an action or score.
+
+This command is a development facility, not the completed hostile-code
+sandbox. Windows process jobs make timeouts and child-process cleanup reliable,
+but do not supply filesystem, network, CPU, or memory isolation. The caller must
+place the entire compile-and-run command in an external sandbox for hostile
+submissions. Later operating-system sandboxing should wrap the existing
+compiler and per-match process boundaries without changing the baseline or JSON
+contracts.

@@ -1,5 +1,6 @@
 module Main (main) where
 
+import BaselinesTests (runBaselineTests)
 import BotRandomness
   ( BotGenerator
   , sampleBotUniform
@@ -10,6 +11,7 @@ import Control.Monad (unless)
 import Data.Char (toUpper)
 import Data.Ratio ((%))
 import Data.Word (Word64)
+import DevelopmentSuiteTests (runDevelopmentSuiteTests)
 import Game (payoff)
 import GameAPI
 import Match
@@ -39,6 +41,8 @@ import TournamentSeeds
 
 main :: IO ()
 main = do
+  runBaselineTests
+  runDevelopmentSuiteTests
   testPayoffs
   testDepthCutoff
   testCutoffSkipsChild

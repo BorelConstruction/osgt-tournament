@@ -2,11 +2,24 @@
 {-# LANGUAGE NamedFieldPuns #-}
 
 module SubmissionValidation
-  ( ValidationResult (..)
+  ( CapturedOutput (..)
+  , CompilerMode (..)
+  , PreparedSubmission (..)
+  , ProcessResult (..)
+  , Toolchain (..)
+  , ValidationResult (..)
   , ValidationStatus (..)
+  , classifyCompilation
+  , compilerDiagnostics
+  , prepareSubmission
+  , runCapturedProcess
+  , runCompiler
+  , sanitizedEnvironment
+  , submissionWrapperSource
   , validateSubmission
   ) where
 
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync, wait)
 import Control.Exception (IOException, try)
 import Control.Monad (filterM, unless, when)
@@ -53,7 +66,9 @@ import System.IO
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process
   ( CreateProcess (..)
+  , ProcessHandle
   , StdStream (CreatePipe)
+  , getProcessExitCode
   , proc
   , terminateProcess
   , waitForProcess
@@ -79,8 +94,19 @@ data Toolchain = Toolchain
   , toolchainStorePackageDb :: FilePath
   , toolchainLocalPackageDb :: FilePath
   , toolchainPublicUnitId :: String
+  , toolchainRunnerUnitId :: String
   , toolchainBaseUnitId :: String
   }
+
+data PreparedSubmission = PreparedSubmission
+  { preparedSourceBytes :: ByteString
+  , preparedToolchain :: Toolchain
+  }
+
+data CompilerMode
+  = TypecheckOnly
+  | ObjectCode
+  deriving (Eq, Show)
 
 data ProcessResult
   = ProcessCompleted ExitCode CapturedOutput CapturedOutput
@@ -108,40 +134,67 @@ environmentCommandTimeoutSeconds = 30
 -- | Validate one source file without linking or running it. Check its size and
 -- pragmas, then typecheck a generated wrapper against only the approved API.
 validateSubmission :: Int -> FilePath -> IO ValidationResult
-validateSubmission timeoutSeconds sourcePath
+validateSubmission timeoutSeconds sourcePath = do
+  preparation <- prepareSubmission sourcePath
+  case preparation of
+    Left result -> pure result
+    Right PreparedSubmission {preparedSourceBytes, preparedToolchain} ->
+      withSystemTempDirectory "osgt-submission-" $ \temporaryDirectory -> do
+        BS.writeFile (temporaryDirectory </> "Submission.hs") preparedSourceBytes
+        writeFile (temporaryDirectory </> "CheckSubmission.hs") submissionWrapperSource
+        submissionResult <-
+          runCompiler
+            TypecheckOnly
+            timeoutSeconds
+            temporaryDirectory
+            preparedToolchain
+            "CheckSubmission.hs"
+        classifyCompilation
+          TypecheckOnly
+          timeoutSeconds
+          temporaryDirectory
+          preparedToolchain
+          submissionResult
+
+-- | Apply every source-level validation rule and locate the exact compiler and
+-- packages used by this build. Both validation and executable compilation use
+-- this function so their accepted source language cannot drift apart.
+prepareSubmission :: FilePath -> IO (Either ValidationResult PreparedSubmission)
+prepareSubmission sourcePath
   | os /= "mingw32" =
       pure
-        ( ValidationResult
-            ValidationError
-            ["submission validation is currently supported on Windows only"]
+        ( Left
+            ( ValidationResult
+                ValidationError
+                ["submission validation is currently supported on Windows only"]
+            )
         )
   | map toLower (takeExtension sourcePath) /= ".hs" =
       pure
-        ( ValidationResult
-            ValidationRejected
-            ["the submission path must name a .hs file"]
+        ( Left
+            ( ValidationResult
+                ValidationRejected
+                ["the submission path must name a .hs file"]
+            )
         )
   | otherwise = do
       sourceResult <- readBoundedSource sourcePath
       case sourceResult of
-        Left result -> pure result
+        Left result -> pure (Left result)
         Right (sourceBytes, sourceText) ->
           case checkSourcePragmas sourceText of
             Left message ->
-              pure (ValidationResult ValidationRejected [message])
+              pure (Left (ValidationResult ValidationRejected [message]))
             Right () -> do
               projectRoot <- findProjectRoot
               toolchain <- discoverToolchain projectRoot
-              withSystemTempDirectory "osgt-submission-" $ \temporaryDirectory -> do
-                BS.writeFile (temporaryDirectory </> "Submission.hs") sourceBytes
-                writeFile (temporaryDirectory </> "CheckSubmission.hs") wrapperSource
-                submissionResult <-
-                  runCompiler
-                    timeoutSeconds
-                    temporaryDirectory
-                    toolchain
-                    "CheckSubmission.hs"
-                classifyCompilation timeoutSeconds temporaryDirectory toolchain submissionResult
+              pure
+                ( Right
+                    PreparedSubmission
+                      { preparedSourceBytes = sourceBytes
+                      , preparedToolchain = toolchain
+                      }
+                )
 
 -- | Read at most one byte beyond the source limit, rejecting oversized input
 -- without loading it all, and require UTF-8 so pragma scanning is unambiguous.
@@ -184,12 +237,13 @@ readBoundedSource path = do
 -- | Convert a compiler outcome into a validation result. On compilation failure,
 -- compile a known-good bot to distinguish rejection from a broken toolchain.
 classifyCompilation
-  :: Int
+  :: CompilerMode
+  -> Int
   -> FilePath
   -> Toolchain
   -> ProcessResult
   -> IO ValidationResult
-classifyCompilation timeoutSeconds temporaryDirectory toolchain submissionResult =
+classifyCompilation compilerMode timeoutSeconds temporaryDirectory toolchain submissionResult =
   case submissionResult of
     ProcessExceededTime standardOutput standardError ->
       pure
@@ -209,9 +263,9 @@ classifyCompilation timeoutSeconds temporaryDirectory toolchain submissionResult
       let probeDirectory = temporaryDirectory </> "trusted-probe"
       createDirectoryChecked probeDirectory
       writeFile (probeDirectory </> "Submission.hs") trustedProbeSource
-      writeFile (probeDirectory </> "CheckSubmission.hs") wrapperSource
+      writeFile (probeDirectory </> "CheckSubmission.hs") submissionWrapperSource
       probeResult <-
-        runCompiler timeoutSeconds probeDirectory toolchain "CheckSubmission.hs"
+        runCompiler compilerMode timeoutSeconds probeDirectory toolchain "CheckSubmission.hs"
       case probeResult of
         ProcessCompleted ExitSuccess _ _ ->
           pure
@@ -342,12 +396,14 @@ discoverToolchain projectRoot = do
               ++ [projectRoot </> "dist-newstyle" </> "packagedb" </> compilerId]
           )
   localPackage <- findPublicPackage packageDbCandidates
+  runnerUnitId <- findRunnerInternalPackage (fst localPackage)
   pure
     Toolchain
       { toolchainCompiler = compilerPath
       , toolchainStorePackageDb = storePackageDb
       , toolchainLocalPackageDb = fst localPackage
       , toolchainPublicUnitId = packageUnitId (snd localPackage)
+      , toolchainRunnerUnitId = runnerUnitId
       , toolchainBaseUnitId = packageBaseUnitId (snd localPackage)
       }
 
@@ -385,6 +441,42 @@ readPublicDescriptions packageDb = do
         , map toLower (takeExtension entry) == ".conf"
         ]
   mapMaybe id <$> mapM readPublicDescription configurationFiles
+
+-- | Find the trusted runner sublibrary in the same package database as the
+-- public API. Submitted modules are never compiled with this unit exposed.
+findRunnerInternalPackage :: FilePath -> IO String
+findRunnerInternalPackage packageDb = do
+  entries <- getDirectoryContents packageDb
+  let configurationFiles =
+        [ packageDb </> entry
+        | entry <- entries
+        , map toLower (takeExtension entry) == ".conf"
+        ]
+  unitIds <- mapMaybe id <$> mapM readRunnerInternalUnitId configurationFiles
+  case unitIds of
+    [unitId] -> pure unitId
+    [] ->
+      ioError
+        ( userError
+            "could not find the Cabal package registration for runner-internal"
+        )
+    _ ->
+      ioError
+        ( userError
+            ("multiple runner-internal packages found in " ++ packageDb)
+        )
+
+readRunnerInternalUnitId :: FilePath -> IO (Maybe String)
+readRunnerInternalUnitId path = do
+  contents <- decodeOutput <$> BS.readFile path
+  let fields = parseCabalFields contents
+      field name = lookup name fields
+      isRunnerInternal =
+        field "package-name" == Just "osgt-tournament"
+          && field "lib-name" == Just "runner-internal"
+  if isRunnerInternal
+    then Just <$> requireConfigurationField path "id" fields
+    else pure Nothing
 
 -- | Parse one installed-package registration. For the exposed GameAPI library,
 -- extract its unit identifier and its single exact base dependency.
@@ -459,10 +551,17 @@ parseCabalFields = reverse . finish . foldl addLine (Nothing, []) . lines
     appendWords left "" = left
     appendWords left right = left ++ " " ++ right
 
--- | Run GHC only far enough to parse and typecheck the submission wrapper, using
--- Safe Haskell and exposing only the exact approved GameAPI and base packages.
-runCompiler :: Int -> FilePath -> Toolchain -> FilePath -> IO ProcessResult
-runCompiler timeoutSeconds workingDirectory Toolchain {toolchainCompiler, toolchainStorePackageDb, toolchainLocalPackageDb, toolchainPublicUnitId, toolchainBaseUnitId} sourceFile = do
+-- | Compile the submission wrapper with Safe Haskell and only the exact
+-- approved GameAPI and base packages. Object-code mode changes only the final
+-- GHC phase; all source restrictions remain identical to validation.
+runCompiler
+  :: CompilerMode
+  -> Int
+  -> FilePath
+  -> Toolchain
+  -> FilePath
+  -> IO ProcessResult
+runCompiler compilerMode timeoutSeconds workingDirectory Toolchain {toolchainCompiler, toolchainStorePackageDb, toolchainLocalPackageDb, toolchainPublicUnitId, toolchainBaseUnitId} sourceFile = do
   environment <- sanitizedEnvironment
   runCapturedProcess
     timeoutSeconds
@@ -506,15 +605,21 @@ runCompiler timeoutSeconds workingDirectory Toolchain {toolchainCompiler, toolch
            , "-stubdir"
            , "."
            , "--make"
-           , "-fno-code"
            , "-fforce-recomp"
-           , "-fno-write-interface"
            , "-Wall"
            , "-Wwarn"
            , "-v0"
            , sourceFile
            ]
+        ++ compilerModeArguments compilerMode
     )
+
+compilerModeArguments :: CompilerMode -> [String]
+compilerModeArguments TypecheckOnly =
+  [ "-fno-code" -- tells GHC to perform the checks but skip generating machine code and all later stages
+  , "-fno-write-interface"
+  ]
+compilerModeArguments ObjectCode = ["-fobject-code", "-no-link"]
 
 -- | Trust ghc-internal on GHC 9.10+, where base's implementation modules live,
 -- so package-trust checking can accept imports from the public base package.
@@ -548,7 +653,7 @@ runCapturedProcess timeoutSeconds workingDirectory environment executable argume
             exitCode <-
               timeout
                 (secondsToMicroseconds timeoutSeconds)
-                (waitForProcess processHandle)
+                (pollForProcessExit processHandle)
             case exitCode of
               Just completedExitCode -> do
                 output <- wait outputReader
@@ -570,6 +675,17 @@ runCapturedProcess timeoutSeconds workingDirectory environment executable argume
         , std_err = CreatePipe
         , use_process_jobs = True
         }
+
+-- On Windows, waiting directly for a CPU-bound child can block a non-threaded
+-- runtime and prevent 'timeout' from firing. Polling keeps the wait interruptible.
+pollForProcessExit :: ProcessHandle -> IO ExitCode
+pollForProcessExit processHandle = do
+  exitCode <- getProcessExitCode processHandle
+  case exitCode of
+    Just completedExitCode -> pure completedExitCode
+    Nothing -> do
+      threadDelay 10000
+      pollForProcessExit processHandle
 
 -- | Drain a process pipe to EOF so the child cannot block, retaining only the
 -- first 1 MiB and recording whether later output was discarded.
@@ -713,8 +829,8 @@ secondsToMicroseconds seconds = seconds * 1000000
 
 -- This generated module forces Submission.submission to be exported and have
 -- exactly the public Bot type, while never evaluating the value.
-wrapperSource :: String
-wrapperSource =
+submissionWrapperSource :: String
+submissionWrapperSource =
   unlines
     [ "module CheckSubmission where"
     , ""

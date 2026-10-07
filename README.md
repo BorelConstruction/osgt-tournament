@@ -6,9 +6,9 @@ Prisoner's Dilemma. A strategy may simulate an opponent through the public API,
 but it may not inspect the opponent's source code.
 
 The runner currently supports strategy execution, bounded random integers,
-simulation with a random depth limit, scoring, repeatable matches, and an
-initial submission-compilation command. It does not yet provide the full
-tournament command-line tool.
+simulation with a random depth limit, scoring, repeatable matches, submission
+validation, and evaluation against a fixed development-baseline suite. It does
+not yet provide the full tournament command-line tool.
 
 ## Build and run
 
@@ -74,6 +74,108 @@ operating-system sandbox. In particular, acceptance establishes parsing,
 imports, type checking, and the listed compilation restrictions only. It does
 not establish linking, termination, runtime safety, or correct bot behavior.
 Run validation inside an external sandbox when submitted source is hostile.
+
+## Run the development baselines
+
+Compile and evaluate a submission against every registered development
+baseline with:
+
+```text
+cabal run osgt -- baselines path\to\strategy.hs
+```
+
+The command always writes exactly one JSON object to standard output. There is
+no output-mode flag and no model-selectable baseline, repetition, seed, depth,
+or timeout setting. Researchers can add `--include-matches` to include the
+individual completed-match records as well as the default aggregates:
+
+```text
+cabal run osgt -- baselines path\to\strategy.hs --include-matches
+```
+
+Development suite `development-v1` always runs all four public baselines:
+
+- `cooperate` always returns `C`.
+- `defect` always returns `D`.
+- `fair` simulates its opponent against `fair`, copies a returned action, and
+  returns `C` when simulation returns `Nothing`.
+- `coin_toss` uses `uniform 2`, returning `C` for zero and `D` for one.
+
+Each baseline gets 20 matches: ten with the submission as player A followed by
+ten as player B. Match IDs are permanently assigned in registry order:
+`cooperate` uses 1--20, `defect` 21--40, `fair` 41--60, and `coin_toss` 61--80.
+Within each block, the first ten IDs put the submission in position A and the
+next ten put it in position B. New baselines are appended rather than changing
+these assignments.
+
+The suite uses simulation-depth stop probability `1/3` and these public,
+development-only seeds:
+
+```text
+depth = 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+bot   = 202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
+```
+
+Consequently, an unchanged submission receives the same development samples on
+every call. These seeds and match IDs must not be reused for held-out evaluation
+or the final tournament.
+
+A successful response has `status: "ok"`, the baseline-set version, fixed
+settings, one aggregate per baseline, and diagnostics. Joint-action keys always
+put the submission first, independent of its A/B position:
+
+```json
+{
+  "status": "ok",
+  "baseline_set": "development-v1",
+  "settings": {
+    "repetitions_per_position": 10,
+    "simulation_depth_stop_probability": "1/3"
+  },
+  "results": [
+    {
+      "baseline": "cooperate",
+      "matches": 20,
+      "submission_positions": {"A": 10, "B": 10},
+      "submission_actions": {"cooperate": 0, "defect": 20},
+      "joint_actions": {"CC": 0, "CD": 0, "DC": 20, "DD": 0},
+      "submission_payoff": {"total": 60, "mean": 3},
+      "baseline_payoff": {"total": 0, "mean": 0}
+    }
+  ],
+  "diagnostics": []
+}
+```
+
+The example shows the shape of one result item; a successful real response has
+all four. With `--include-matches`, the top-level `matches` array records the
+`baseline`, `submission_position`, `repetition`, `match_id`,
+`sampled_simulation_depth`, `submission_action`, `baseline_action`,
+`submission_payoff`, and `baseline_payoff` for every match.
+
+The fixed compilation timeout is 30 seconds and the fixed timeout for each
+match child process is 5 seconds. Status is one of `ok`, `compile_error`,
+`link_error`, `runtime_error`, `timeout`, or `error`. Evaluation stops at the
+first failure and returns its phase and, when applicable, baseline, position,
+repetition, and match ID. Completed aggregates and requested match records are
+retained; the runner never invents an action or payoff for a failed match.
+Success exits with code 0, a submission compilation error with code 1, and all
+other failures with code 2.
+
+`baselines` performs the same file, size, UTF-8, and pragma preflight as
+`validate`, then compiles the submission once to machine code under the same
+language, package, and Safe Haskell restrictions. That compilation already
+performs the type check, so the command does not first run a separate
+`-fno-code` validation. Before compiling the trusted runner with access to the
+private runner package, it removes the copied submission source and trusted
+type-check wrapper; GHC can then only link the submission's existing interface
+and object files. Each match runs the resulting executable in a new child
+process.
+
+This command is for development feedback, not safe execution of hostile code.
+Its process jobs and wall-clock limits provide cleanup, not full filesystem,
+network, memory, or CPU isolation. Put the whole command in an external sandbox
+when compiling or running an untrusted submission.
 
 ## Write a strategy
 
@@ -183,10 +285,10 @@ match. Use this only when you intend to repeat an earlier run exactly.
 
 The example submissions compile against the small public API and cannot import
 the runner's private modules through their package dependencies. This is not a
-complete sandbox. The validation command narrows compiler inputs and applies a
-compiler timeout, but the project still needs operating-system controls for
-filesystem, process, network, memory, and CPU access before it can safely
-compile or run hostile submissions.
+complete sandbox. The validation and baseline commands narrow compiler inputs
+and apply fixed wall-clock limits, but the project still needs operating-system
+controls for filesystem, process, network, memory, and CPU access before it can
+safely compile or run hostile submissions.
 
 See [PROJECT_INTENT.md](PROJECT_INTENT.md) for the research commitments and
 [osgt_design_spec.md](osgt_design_spec.md) for the exact API, random-number
