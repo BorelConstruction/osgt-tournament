@@ -1,11 +1,10 @@
 module DevelopmentSuite
-  ( SubmissionPosition (..)
-  , DevelopmentMatch (..)
+  ( DevelopmentMatch (..)
   , developmentBaselineSetVersion
   , developmentBotSeedHex
   , developmentDepthSeedHex
   , developmentMatches
-  , developmentRepetitionsPerPosition
+  , developmentRepetitionsPerBaseline
   , developmentSeeds
   , developmentSimulationDepthStopProbability
   ) where
@@ -20,24 +19,18 @@ import TournamentSeeds
   , parseDepthMasterSeedHex
   )
 
-data SubmissionPosition
-  = SubmissionA
-  | SubmissionB
-  deriving (Eq, Ord, Show)
-
 data DevelopmentMatch = DevelopmentMatch
   { developmentMatchBaseline :: !BaselineName
-  , developmentMatchSubmissionPosition :: !SubmissionPosition
   , developmentMatchRepetition :: !Int
   , developmentMatchId :: !MatchId
   }
   deriving (Eq, Show)
 
 developmentBaselineSetVersion :: String
-developmentBaselineSetVersion = "development-v1"
+developmentBaselineSetVersion = "development-v2"
 
-developmentRepetitionsPerPosition :: Int
-developmentRepetitionsPerPosition = 10
+developmentRepetitionsPerBaseline :: Int
+developmentRepetitionsPerBaseline = 10
 
 developmentSimulationDepthStopProbability :: Rational
 developmentSimulationDepthStopProbability = 1 % 3
@@ -63,44 +56,31 @@ developmentSeeds =
           (parseBotMasterSeedHex developmentBotSeedHex)
     }
 
--- Each baseline owns a permanent block of twenty IDs: ten with the submission
--- as A, then ten as B. Append new registry entries; never reorder old ones.
+-- Each baseline owns a permanent block of ten IDs. The submission is always A;
+-- append new registry entries rather than reordering existing ones.
 developmentMatches :: [DevelopmentMatch]
 developmentMatches = concatMap matchesForBaseline (zip [0 ..] baselines)
   where
     matchesForBaseline (baselineIndex, baseline) =
-      matchesAtPosition baselineIndex baseline SubmissionA 0
-        ++ matchesAtPosition
-          baselineIndex
-          baseline
-          SubmissionB
-          developmentRepetitionsPerPosition
-
-    matchesAtPosition baselineIndex baseline position positionOffset =
       [ DevelopmentMatch
           { developmentMatchBaseline = baselineName baseline
-          , developmentMatchSubmissionPosition = position
           , developmentMatchRepetition = repetition
           , developmentMatchId =
               MatchId
                 ( matchIdentifier
                     baselineIndex
-                    positionOffset
                     repetition
                 )
           }
-      | repetition <- [1 .. developmentRepetitionsPerPosition]
+      | repetition <- [1 .. developmentRepetitionsPerBaseline]
       ]
 
-    matchIdentifier :: Int -> Int -> Int -> Word64
-    matchIdentifier baselineIndex positionOffset repetition =
+    matchIdentifier :: Int -> Int -> Word64
+    matchIdentifier baselineIndex repetition =
       fromIntegral
-        ( baselineIndex * matchesPerBaseline
-            + positionOffset
+        ( baselineIndex * developmentRepetitionsPerBaseline
             + repetition
         )
-
-    matchesPerBaseline = 2 * developmentRepetitionsPerPosition
 
 requireBuiltInSeed :: Either String value -> value
 requireBuiltInSeed (Right value) = value

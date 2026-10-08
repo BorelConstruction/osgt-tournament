@@ -123,13 +123,13 @@ expectedAlwaysDefectReport :: Value
 expectedAlwaysDefectReport =
   object
     [ "status" .= ("ok" :: String)
-    , "baseline_set" .= ("development-v1" :: String)
+    , "baseline_set" .= ("development-v2" :: String)
     , "settings" .= expectedSettings
     , "results"
-        .= [ expectedSummary "cooperate" 20 0 60 3 0 0
-           , expectedSummary "defect" 0 20 20 1 20 1
-           , expectedSummary "fair" 10 10 40 2 10 0.5
-           , expectedSummary "coin_toss" 9 11 38 1.9 11 0.55
+        .= [ expectedSummary "cooperate" 10 0 30 3 0 0
+           , expectedSummary "defect" 0 10 10 1 10 1
+           , expectedSummary "fair" 2 8 14 1.4 8 0.8
+           , expectedSummary "coin_toss" 4 6 18 1.8 6 0.6
            ]
     , "diagnostics" .= ([] :: [String])
     ]
@@ -137,7 +137,7 @@ expectedAlwaysDefectReport =
 expectedSettings :: Value
 expectedSettings =
   object
-    [ "repetitions_per_position" .= (10 :: Int)
+    [ "repetitions_per_baseline" .= (10 :: Int)
     , "simulation_depth_stop_probability" .= ("1/3" :: String)
     ]
 
@@ -153,11 +153,9 @@ expectedSummary
 expectedSummary baseline dcCount ddCount submissionTotal submissionMean baselineTotal baselineMean =
   object
     [ "baseline" .= baseline
-    , "matches" .= (20 :: Int)
-    , "submission_positions"
-        .= object ["A" .= (10 :: Int), "B" .= (10 :: Int)]
+    , "matches" .= (10 :: Int)
     , "submission_actions"
-        .= object ["cooperate" .= (0 :: Int), "defect" .= (20 :: Int)]
+        .= object ["cooperate" .= (0 :: Int), "defect" .= (10 :: Int)]
     , "joint_actions"
         .= object
           [ "CC" .= (0 :: Int)
@@ -196,7 +194,6 @@ testRuntimeFailure context = do
   assertFields
     "runtime failure context"
     [ ("baseline", String "cooperate")
-    , ("submission_position", String "A")
     , ("repetition", toJSON (3 :: Int))
     , ("match_id", toJSON (3 :: Int))
     ]
@@ -208,8 +205,6 @@ testRuntimeFailure context = do
         [ object
             [ "baseline" .= ("cooperate" :: String)
             , "matches" .= (2 :: Int)
-            , "submission_positions"
-                .= object ["A" .= (2 :: Int), "B" .= (0 :: Int)]
             , "submission_actions"
                 .= object ["cooperate" .= (0 :: Int), "defect" .= (2 :: Int)]
             , "joint_actions"
@@ -245,7 +240,6 @@ testMatchTimeout context = do
   assertFields
     "timeout context"
     [ ("baseline", String "cooperate")
-    , ("submission_position", String "A")
     , ("repetition", toJSON (1 :: Int))
     , ("match_id", toJSON (1 :: Int))
     ]
@@ -271,7 +265,7 @@ assertFailureReport expectedStatus expectedExitCode expectedPhase result = do
   assertEqual "failure exit code" expectedExitCode (commandExitCode result)
   report <- requireObject "baseline report" (commandValue result)
   assertField "failure status" "status" (String expectedStatus) report
-  assertField "baseline set" "baseline_set" (String "development-v1") report
+  assertField "baseline set" "baseline_set" (String "development-v2") report
   assertField "fixed settings" "settings" expectedSettings report
   diagnostics <- requireArrayField "diagnostics" report
   assertTrue "failed baseline evaluation returned no diagnostics" (not (null diagnostics))

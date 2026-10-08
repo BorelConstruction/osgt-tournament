@@ -304,7 +304,7 @@ and elapsed-time limits.
 
 ## 9. Development Baselines
 
-Development baseline set `development-v1` is fixed, visible, and intentionally
+Development baseline set `development-v2` is fixed, visible, and intentionally
 small:
 
 | Public name | Behavior |
@@ -328,15 +328,20 @@ existing names and match-ID assignments. The LLM receives behavioral results
 and documented semantics, not baseline source code or access to baseline
 modules.
 
-For each baseline the suite runs ten matches with the submission as A followed
-by ten with it as B. It uses `p = 1/3` and permanent match-ID blocks:
+For each baseline the suite runs ten matches with the submission always as
+player A. Position is an engine-internal random-stream namespace that strategies
+cannot observe; the game and simulation interface are symmetric. A second block
+with the submission as B would therefore add random samples, not exercise a
+different strategic role. Version 2 replaces version 1's redundant second-seat
+block and makes the changed schedule and report schema explicit. It uses
+`p = 1/3` and permanent match-ID blocks:
 
-| Baseline | Submission as A | Submission as B |
-| --- | ---: | ---: |
-| `cooperate` | 1--10 | 11--20 |
-| `defect` | 21--30 | 31--40 |
-| `fair` | 41--50 | 51--60 |
-| `coin_toss` | 61--70 | 71--80 |
+| Baseline | Match IDs |
+| --- | ---: |
+| `cooperate` | 1--10 |
+| `defect` | 11--20 |
+| `fair` | 21--30 |
+| `coin_toss` | 31--40 |
 
 The development depth master seed is
 `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` and
@@ -503,19 +508,18 @@ four):
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v1",
+  "baseline_set": "development-v2",
   "settings": {
-    "repetitions_per_position": 10,
+    "repetitions_per_baseline": 10,
     "simulation_depth_stop_probability": "1/3"
   },
   "results": [
     {
       "baseline": "cooperate",
-      "matches": 20,
-      "submission_positions": {"A": 10, "B": 10},
-      "submission_actions": {"cooperate": 0, "defect": 20},
-      "joint_actions": {"CC": 0, "CD": 0, "DC": 20, "DD": 0},
-      "submission_payoff": {"total": 60, "mean": 3},
+      "matches": 10,
+      "submission_actions": {"cooperate": 0, "defect": 10},
+      "joint_actions": {"CC": 0, "CD": 0, "DC": 10, "DD": 0},
+      "submission_payoff": {"total": 30, "mean": 3},
       "baseline_payoff": {"total": 0, "mean": 0}
     }
   ],
@@ -523,17 +527,16 @@ four):
 }
 ```
 
-Joint-action keys are always ordered submission/baseline even when the
-submission played as B. `--include-matches` adds a top-level `matches` array;
-each completed record contains `baseline`, `submission_position`, `repetition`,
-`match_id`, `sampled_simulation_depth`, `submission_action`, `baseline_action`,
-`submission_payoff`, and `baseline_payoff`. This option is for researcher
-debugging and archival use. Simulation-call counts and runtime telemetry are
-not part of this milestone.
+Joint-action keys are always ordered submission/baseline. `--include-matches`
+adds a top-level `matches` array; each completed record contains `baseline`,
+`repetition`, `match_id`, `sampled_simulation_depth`, `submission_action`,
+`baseline_action`, `submission_payoff`, and `baseline_payoff`. This option is
+for researcher debugging and archival use. Simulation-call counts and runtime
+telemetry are not part of this milestone.
 
 Failure status is `compile_error`, `link_error`, `runtime_error`, `timeout`, or
 `error`. A failure object identifies the phase and, for a match failure, the
-baseline, submission position, repetition, and match ID. Evaluation fails fast:
+baseline, repetition, and match ID. Evaluation fails fast:
 it retains aggregates and requested records for completed matches, but never
 maps a failed compilation or execution to an action or payoff. Success exits 0,
 a submission compile error exits 1, and all other failures exit 2.
@@ -1025,7 +1028,7 @@ cabal run osgt -- baselines PATH [--include-matches]
 ```
 
 It always emits one JSON object and always runs the complete
-`development-v1` registry described in Section 9. There is no `--json` flag,
+`development-v2` registry described in Section 9. There is no `--json` flag,
 human-output mode, baseline selector, or option for changing repetitions,
 randomness, depth, or limits. The fixed submission-compilation timeout is 30
 seconds, as is the timeout for each trusted compiler or linker invocation. Each
@@ -1050,7 +1053,7 @@ executable. GHC therefore cannot recompile the submission with the runner's
 broader package access; it can only link the already restricted interface and
 object. The submission is compiled once for the entire suite.
 
-The command starts a fresh child process of that executable for each of the 80
+The command starts a fresh child process of that executable for each of the 40
 planned matches. A compilation, link, protocol, runtime, or timeout failure
 stops the suite immediately. It is reported distinctly with its phase and match
 context, while any completed aggregates and researcher-requested match records

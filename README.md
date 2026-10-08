@@ -93,7 +93,7 @@ individual completed-match records as well as the default aggregates:
 cabal run osgt -- baselines path\to\strategy.hs --include-matches
 ```
 
-Development suite `development-v1` always runs all four public baselines:
+Development suite `development-v2` always runs all four public baselines:
 
 - `cooperate` always returns `C`.
 - `defect` always returns `D`.
@@ -101,12 +101,13 @@ Development suite `development-v1` always runs all four public baselines:
   returns `C` when simulation returns `Nothing`.
 - `coin_toss` uses `uniform 2`, returning `C` for zero and `D` for one.
 
-Each baseline gets 20 matches: ten with the submission as player A followed by
-ten as player B. Match IDs are permanently assigned in registry order:
-`cooperate` uses 1--20, `defect` 21--40, `fair` 41--60, and `coin_toss` 61--80.
-Within each block, the first ten IDs put the submission in position A and the
-next ten put it in position B. New baselines are appended rather than changing
-these assignments.
+Each baseline gets ten matches, with the submission always as player A. The
+strategies cannot observe that engine-internal position, and the game and
+simulation interface are symmetric, so running a second ten-match block as B
+would only add more random samples rather than cover another strategic case.
+Match IDs are permanently assigned in registry order: `cooperate` uses 1--10,
+`defect` 11--20, `fair` 21--30, and `coin_toss` 31--40. New baselines are
+appended rather than changing these assignments.
 
 The suite uses simulation-depth stop probability `1/3` and these public,
 development-only seeds:
@@ -122,24 +123,23 @@ or the final tournament.
 
 A successful response has `status: "ok"`, the baseline-set version, fixed
 settings, one aggregate per baseline, and diagnostics. Joint-action keys always
-put the submission first, independent of its A/B position:
+put the submission first:
 
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v1",
+  "baseline_set": "development-v2",
   "settings": {
-    "repetitions_per_position": 10,
+    "repetitions_per_baseline": 10,
     "simulation_depth_stop_probability": "1/3"
   },
   "results": [
     {
       "baseline": "cooperate",
-      "matches": 20,
-      "submission_positions": {"A": 10, "B": 10},
-      "submission_actions": {"cooperate": 0, "defect": 20},
-      "joint_actions": {"CC": 0, "CD": 0, "DC": 20, "DD": 0},
-      "submission_payoff": {"total": 60, "mean": 3},
+      "matches": 10,
+      "submission_actions": {"cooperate": 0, "defect": 10},
+      "joint_actions": {"CC": 0, "CD": 0, "DC": 10, "DD": 0},
+      "submission_payoff": {"total": 30, "mean": 3},
       "baseline_payoff": {"total": 0, "mean": 0}
     }
   ],
@@ -149,15 +149,15 @@ put the submission first, independent of its A/B position:
 
 The example shows the shape of one result item; a successful real response has
 all four. With `--include-matches`, the top-level `matches` array records the
-`baseline`, `submission_position`, `repetition`, `match_id`,
-`sampled_simulation_depth`, `submission_action`, `baseline_action`,
-`submission_payoff`, and `baseline_payoff` for every match.
+`baseline`, `repetition`, `match_id`, `sampled_simulation_depth`,
+`submission_action`, `baseline_action`, `submission_payoff`, and
+`baseline_payoff` for every match.
 
 The fixed compilation timeout is 30 seconds and the fixed timeout for each
 match child process is 5 seconds. Status is one of `ok`, `compile_error`,
 `link_error`, `runtime_error`, `timeout`, or `error`. Evaluation stops at the
-first failure and returns its phase and, when applicable, baseline, position,
-repetition, and match ID. Completed aggregates and requested match records are
+first failure and returns its phase and, when applicable, baseline, repetition,
+and match ID. Completed aggregates and requested match records are
 retained; the runner never invents an action or payoff for a failed match.
 Success exits with code 0, a submission compilation error with code 1, and all
 other failures with code 2.

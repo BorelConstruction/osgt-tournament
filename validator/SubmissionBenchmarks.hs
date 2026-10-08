@@ -25,10 +25,9 @@ import Data.Maybe (mapMaybe)
 import Data.Ratio (denominator, numerator)
 import DevelopmentSuite
   ( DevelopmentMatch (..)
-  , SubmissionPosition (..)
   , developmentBaselineSetVersion
   , developmentMatches
-  , developmentRepetitionsPerPosition
+  , developmentRepetitionsPerBaseline
   , developmentSimulationDepthStopProbability
   )
 import Game (Action (C, D))
@@ -71,7 +70,6 @@ data FailureContext = FailureContext
 
 data MatchRecord = MatchRecord
   { recordBaseline :: !BaselineName
-  , recordSubmissionPosition :: !SubmissionPosition
   , recordRepetition :: !Int
   , recordMatchId :: !MatchId
   , recordSampledDepth :: !Integer
@@ -93,11 +91,6 @@ data JointActionCounts = JointActionCounts
   , jointDD :: !Int
   }
 
-data PositionCounts = PositionCounts
-  { positionACount :: !Int
-  , positionBCount :: !Int
-  }
-
 data PayoffSummary = PayoffSummary
   { payoffTotal :: !Int
   , payoffMean :: !Double
@@ -106,7 +99,6 @@ data PayoffSummary = PayoffSummary
 data BaselineSummary = BaselineSummary
   { summaryBaseline :: !BaselineName
   , summaryMatches :: !Int
-  , summaryPositions :: !PositionCounts
   , summarySubmissionActions :: !ActionCounts
   , summaryJointActions :: !JointActionCounts
   , summarySubmissionPayoff :: !PayoffSummary
@@ -135,6 +127,9 @@ compileTimeoutSeconds = 30
 matchTimeoutSeconds :: Int
 matchTimeoutSeconds = 5
 
+-- | Preflight one source file, compile it under the validation policy, and run
+-- the fixed public development suite. The flag adds individual match records
+-- to the JSON report alongside the usual aggregates.
 runBaselines :: Bool -> FilePath -> IO BaselineReport
 runBaselines includeMatches sourcePath = do
   preparation <- prepareSubmission sourcePath
@@ -150,6 +145,8 @@ runBaselines includeMatches sourcePath = do
       withSystemTempDirectory "osgt-baselines-" $ \temporaryDirectory ->
         compileAndRun includeMatches temporaryDirectory preparedSubmission
 
+-- | Compile the checked wrapper to object code, then build a trusted runner
+-- around the resulting submission artifacts and execute the fixed schedule.
 compileAndRun
   :: Bool
   -> FilePath
@@ -178,6 +175,8 @@ compileAndRun includeMatches temporaryDirectory PreparedSubmission {preparedSour
     ValidationAccepted -> do
       requireObjectFile (temporaryDirectory </> "Submission.hi")
       requireObjectFile (temporaryDirectory </> "Submission.o")
+      -- Remove the submission source and typecheck wrapper before exposing the
+      -- private runner package. Only checked submission artifacts remain.
       removeFile submissionPath
       removeFile checkPath
       removeFile (temporaryDirectory </> "CheckSubmission.hi")
@@ -206,12 +205,16 @@ compileAndRun includeMatches temporaryDirectory PreparedSubmission {preparedSour
 writeStrictBytes :: FilePath -> BS.ByteString -> IO ()
 writeStrictBytes = BS.writeFile
 
+-- | Treat a successful compiler exit without its required artifact as an
+-- infrastructure failure.
 requireObjectFile :: FilePath -> IO ()
 requireObjectFile path = do
   exists <- doesFileExist path
   when (not exists) $
     ioError (userError ("GHC did not produce required artifact: " ++ path))
 
+-- | Compile trusted Main separately, then link it against the already-built
+-- submission. Submission source is never compiled with runner-internal exposed.
 buildTrustedRunner
   :: FilePath
   -> Toolchain
@@ -312,6 +315,8 @@ buildTrustedRunner temporaryDirectory toolchain = do
           requireObjectFile executable
           pure (Right executable)
 
+-- | Expose the exact package units needed by trusted Main. These arguments
+-- include runner-internal and must never be used to compile submission source.
 trustedCompilerArguments :: Toolchain -> [String]
 trustedCompilerArguments Toolchain {toolchainStorePackageDb, toolchainLocalPackageDb, toolchainBaseUnitId, toolchainPublicUnitId, toolchainRunnerUnitId} =
   [ "-package-env=-"
@@ -330,6 +335,8 @@ trustedCompilerArguments Toolchain {toolchainStorePackageDb, toolchainLocalPacka
   , toolchainRunnerUnitId
   ]
 
+-- | Run each planned match in a fresh child process. Stop at the first timeout,
+-- nonzero exit, or malformed response while retaining completed-match results.
 runDevelopmentMatches
   :: Bool
   -> FilePath
@@ -402,12 +409,13 @@ runDevelopmentMatches includeMatches workingDirectory executable compileDiagnost
                 remainingMatches
 
 runnerArguments :: DevelopmentMatch -> [String]
-runnerArguments DevelopmentMatch {developmentMatchBaseline, developmentMatchSubmissionPosition, developmentMatchId = MatchId identifier} =
+runnerArguments DevelopmentMatch {developmentMatchBaseline, developmentMatchId = MatchId identifier} =
   [ baselineNameText developmentMatchBaseline
-  , positionText developmentMatchSubmissionPosition
   , show identifier
   ]
 
+-- | Decode the child runner's fixed, versioned six-field protocol. Reject
+-- truncated or malformed output instead of inventing an action or payoff.
 parseChildResult :: CapturedOutput -> Either String ChildMatchResult
 parseChildResult CapturedOutput {capturedBytes, capturedWasTruncated}
   | capturedWasTruncated = Left "baseline runner output exceeded 1 MiB"
@@ -440,26 +448,20 @@ parseAction "C" = Right C
 parseAction "D" = Right D
 parseAction _ = Left "baseline runner returned an invalid action"
 
+-- | The development suite always runs the submission as player A. Rename the
+-- positional child fields here so reports use semantic participant roles.
 normalizeMatch :: DevelopmentMatch -> ChildMatchResult -> MatchRecord
-normalizeMatch DevelopmentMatch {developmentMatchBaseline, developmentMatchSubmissionPosition, developmentMatchRepetition, developmentMatchId} ChildMatchResult {childSampledDepth, childActionA, childActionB, childPayoffA, childPayoffB} =
-  case developmentMatchSubmissionPosition of
-    SubmissionA ->
-      makeRecord childActionA childActionB childPayoffA childPayoffB
-    SubmissionB ->
-      makeRecord childActionB childActionA childPayoffB childPayoffA
-  where
-    makeRecord submissionAction baselineAction submissionPayoff baselinePayoff =
-      MatchRecord
-        { recordBaseline = developmentMatchBaseline
-        , recordSubmissionPosition = developmentMatchSubmissionPosition
-        , recordRepetition = developmentMatchRepetition
-        , recordMatchId = developmentMatchId
-        , recordSampledDepth = childSampledDepth
-        , recordSubmissionAction = submissionAction
-        , recordBaselineAction = baselineAction
-        , recordSubmissionPayoff = submissionPayoff
-        , recordBaselinePayoff = baselinePayoff
-        }
+normalizeMatch DevelopmentMatch {developmentMatchBaseline, developmentMatchRepetition, developmentMatchId} ChildMatchResult {childSampledDepth, childActionA, childActionB, childPayoffA, childPayoffB} =
+  MatchRecord
+    { recordBaseline = developmentMatchBaseline
+    , recordRepetition = developmentMatchRepetition
+    , recordMatchId = developmentMatchId
+    , recordSampledDepth = childSampledDepth
+    , recordSubmissionAction = childActionA
+    , recordBaselineAction = childActionB
+    , recordSubmissionPayoff = childPayoffA
+    , recordBaselinePayoff = childPayoffB
+    }
 
 makeReport
   :: Bool
@@ -512,6 +514,8 @@ infrastructureErrorReport :: String -> BaselineReport
 infrastructureErrorReport message =
   emptyFailureReport BenchmarkError "infrastructure" [message]
 
+-- | Preserve registry order and omit baselines not reached when execution stops
+-- early, allowing a failure report to contain only completed work.
 summarizeMatches :: [MatchRecord] -> [BaselineSummary]
 summarizeMatches records =
   mapMaybe summarizeBaseline baselines
@@ -521,13 +525,14 @@ summarizeMatches records =
         [] -> Nothing
         baselineRecords -> Just (foldSummary (baselineName baseline) baselineRecords)
 
+-- | Aggregate one nonempty baseline group. The caller excludes empty groups, so
+-- computing payoff means cannot divide by zero.
 foldSummary :: BaselineName -> [MatchRecord] -> BaselineSummary
 foldSummary name records =
   let initial =
         BaselineSummary
           { summaryBaseline = name
           , summaryMatches = 0
-          , summaryPositions = PositionCounts 0 0
           , summarySubmissionActions = ActionCounts 0 0
           , summaryJointActions = JointActionCounts 0 0 0 0
           , summarySubmissionPayoff = PayoffSummary 0 0
@@ -551,16 +556,11 @@ addRecord :: BaselineSummary -> MatchRecord -> BaselineSummary
 addRecord summary record =
   summary
     { summaryMatches = summaryMatches summary + 1
-    , summaryPositions = addPosition (recordSubmissionPosition record) (summaryPositions summary)
     , summarySubmissionActions = addAction (recordSubmissionAction record) (summarySubmissionActions summary)
     , summaryJointActions = addJointActions record (summaryJointActions summary)
     , summarySubmissionPayoff = addPayoff (recordSubmissionPayoff record) (summarySubmissionPayoff summary)
     , summaryBaselinePayoff = addPayoff (recordBaselinePayoff record) (summaryBaselinePayoff summary)
     }
-
-addPosition :: SubmissionPosition -> PositionCounts -> PositionCounts
-addPosition SubmissionA counts = counts {positionACount = positionACount counts + 1}
-addPosition SubmissionB counts = counts {positionBCount = positionBCount counts + 1}
 
 addAction :: Action -> ActionCounts -> ActionCounts
 addAction C counts = counts {actionCooperateCount = actionCooperateCount counts + 1}
@@ -580,6 +580,8 @@ addPayoff payoff summary = summary {payoffTotal = payoffTotal summary + payoff}
 encodeBaselineReport :: BaselineReport -> ByteString
 encodeBaselineReport = encode
 
+-- | Reserve exit code 1 for submission rejection; execution and infrastructure
+-- failures use exit code 2.
 benchmarkExitCode :: BaselineReport -> ExitCode
 benchmarkExitCode report =
   case reportStatus report of
@@ -597,7 +599,7 @@ instance ToJSON BaselineReport where
         , "baseline_set" .= developmentBaselineSetVersion
         , "settings"
             .= object
-              [ "repetitions_per_position" .= developmentRepetitionsPerPosition
+              [ "repetitions_per_baseline" .= developmentRepetitionsPerBaseline
               , "simulation_depth_stop_probability"
                   .= rationalText developmentSimulationDepthStopProbability
               ]
@@ -614,19 +616,17 @@ instance ToJSON FailureContext where
       ( ["phase" .= failurePhase]
           ++ case failureMatch of
             Nothing -> []
-            Just DevelopmentMatch {developmentMatchBaseline, developmentMatchSubmissionPosition, developmentMatchRepetition, developmentMatchId = MatchId identifier} ->
+            Just DevelopmentMatch {developmentMatchBaseline, developmentMatchRepetition, developmentMatchId = MatchId identifier} ->
               [ "baseline" .= baselineNameText developmentMatchBaseline
-              , "submission_position" .= positionText developmentMatchSubmissionPosition
               , "repetition" .= developmentMatchRepetition
               , "match_id" .= identifier
               ]
       )
 
 instance ToJSON MatchRecord where
-  toJSON MatchRecord {recordBaseline, recordSubmissionPosition, recordRepetition, recordMatchId = MatchId identifier, recordSampledDepth, recordSubmissionAction, recordBaselineAction, recordSubmissionPayoff, recordBaselinePayoff} =
+  toJSON MatchRecord {recordBaseline, recordRepetition, recordMatchId = MatchId identifier, recordSampledDepth, recordSubmissionAction, recordBaselineAction, recordSubmissionPayoff, recordBaselinePayoff} =
     object
       [ "baseline" .= baselineNameText recordBaseline
-      , "submission_position" .= positionText recordSubmissionPosition
       , "repetition" .= recordRepetition
       , "match_id" .= identifier
       , "sampled_simulation_depth" .= recordSampledDepth
@@ -637,11 +637,10 @@ instance ToJSON MatchRecord where
       ]
 
 instance ToJSON BaselineSummary where
-  toJSON BaselineSummary {summaryBaseline, summaryMatches, summaryPositions, summarySubmissionActions, summaryJointActions, summarySubmissionPayoff, summaryBaselinePayoff} =
+  toJSON BaselineSummary {summaryBaseline, summaryMatches, summarySubmissionActions, summaryJointActions, summarySubmissionPayoff, summaryBaselinePayoff} =
     object
       [ "baseline" .= baselineNameText summaryBaseline
       , "matches" .= summaryMatches
-      , "submission_positions" .= summaryPositions
       , "submission_actions" .= summarySubmissionActions
       , "joint_actions" .= summaryJointActions
       , "submission_payoff" .= summarySubmissionPayoff
@@ -664,10 +663,6 @@ instance ToJSON JointActionCounts where
       , "DD" .= jointDD
       ]
 
-instance ToJSON PositionCounts where
-  toJSON PositionCounts {positionACount, positionBCount} =
-    object ["A" .= positionACount, "B" .= positionBCount]
-
 instance ToJSON PayoffSummary where
   toJSON PayoffSummary {payoffTotal, payoffMean} =
     object ["total" .= payoffTotal, "mean" .= payoffMean]
@@ -680,10 +675,6 @@ benchmarkStatusText BenchmarkRuntimeError = "runtime_error"
 benchmarkStatusText BenchmarkTimeout = "timeout"
 benchmarkStatusText BenchmarkError = "error"
 
-positionText :: SubmissionPosition -> String
-positionText SubmissionA = "A"
-positionText SubmissionB = "B"
-
 actionText :: Action -> String
 actionText C = "cooperate"
 actionText D = "defect"
@@ -692,6 +683,9 @@ rationalText :: Rational -> String
 rationalText value =
   show (numerator value) ++ "/" ++ show (denominator value)
 
+-- | Generate the trusted per-match executable. It accepts only a registered
+-- baseline and match ID, runs one fixed-seed match, and emits the protocol
+-- consumed by 'parseChildResult'.
 trustedRunnerSource :: String
 trustedRunnerSource =
   unlines
@@ -718,7 +712,7 @@ trustedRunnerSource =
     , "main = do"
     , "  arguments <- getArgs"
     , "  case arguments of"
-    , "    [baselineText, positionText, identifierText] -> do"
+    , "    [baselineText, identifierText] -> do"
     , "      baseline <- requireBaseline baselineText"
     , "      identifier <- requireMatchId identifierText"
     , "      let config ="
@@ -728,12 +722,7 @@ trustedRunnerSource =
     , "                  developmentSimulationDepthStopProbability"
     , "              }"
     , "      result <-"
-    , "        case positionText of"
-    , "          \"A\" ->"
-    , "            runMatch developmentSeeds config Submission.submission (baselineBot baseline)"
-    , "          \"B\" ->"
-    , "            runMatch developmentSeeds config (baselineBot baseline) Submission.submission"
-    , "          _ -> ioError (userError \"invalid submission position\")"
+    , "        runMatch developmentSeeds config Submission.submission (baselineBot baseline)"
     , "      putStrLn (renderResult result)"
     , "    _ -> ioError (userError \"invalid trusted runner arguments\")"
     , ""
