@@ -172,7 +172,7 @@ expectedSummary baseline dcCount ddCount submissionTotal submissionMean baseline
 testPreflightFailure :: TestContext -> IO ()
 testPreflightFailure context = do
   source <- fixturePath "reject-pragma.hs"
-  result <- runBaselines context Nothing source []
+  result <- runBaselines context Nothing source ["--include-matches"]
   report <- assertFailureReport "compile_error" (ExitFailure 1) "preflight" result
   assertEmptyResults report
   assertNoField "matches" report
@@ -180,7 +180,7 @@ testPreflightFailure context = do
 testCompileFailure :: TestContext -> IO ()
 testCompileFailure context = do
   source <- fixturePath "reject-wrong-type.hs"
-  result <- runBaselines context Nothing source []
+  result <- runBaselines context Nothing source ["--include-matches"]
   report <- assertFailureReport "compile_error" (ExitFailure 1) "compile" result
   assertEmptyResults report
   assertNoField "matches" report

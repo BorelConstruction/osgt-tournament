@@ -87,7 +87,8 @@ cabal run osgt -- baselines path\to\strategy.hs
 The command always writes exactly one JSON object to standard output. There is
 no output-mode flag and no model-selectable baseline, repetition, seed, depth,
 or timeout setting. Researchers can add `--include-matches` to include the
-individual completed-match records as well as the default aggregates:
+individual completed-match records as well as the default aggregates once the
+command reaches match execution:
 
 ```text
 cabal run osgt -- baselines path\to\strategy.hs --include-matches
@@ -151,7 +152,8 @@ The example shows the shape of one result item; a successful real response has
 all four. With `--include-matches`, the top-level `matches` array records the
 `baseline`, `repetition`, `match_id`, `sampled_simulation_depth`,
 `submission_action`, `baseline_action`, `submission_payoff`, and
-`baseline_payoff` for every match.
+`baseline_payoff` for every completed match. Failures before match execution
+omit this field even when the option was supplied.
 
 The fixed compilation timeout is 30 seconds and the fixed timeout for each
 match child process is 5 seconds. Status is one of `ok`, `compile_error`,

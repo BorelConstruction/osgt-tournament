@@ -12,6 +12,9 @@ data-files:
     test/submission-benchmarks/fixtures/*.hs
     test/submission-validation/fixtures/*.hs
 
+extra-source-files:
+    validator/trusted-runner/Main.hs
+
 source-repository head
   type:             git
   location:         https://github.com/BorelConstruction/osgt-tournament.git

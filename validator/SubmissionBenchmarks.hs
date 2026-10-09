@@ -47,7 +47,7 @@ import SubmissionValidation
   , sanitizedEnvironment
   , submissionWrapperSource
   )
-import System.Directory (doesFileExist, removeFile)
+import System.Directory (copyFile, doesFileExist, removeFile)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -128,8 +128,8 @@ matchTimeoutSeconds :: Int
 matchTimeoutSeconds = 5
 
 -- | Preflight one source file, compile it under the validation policy, and run
--- the fixed public development suite. The flag adds individual match records
--- to the JSON report alongside the usual aggregates.
+-- the fixed public development suite. Once match execution begins, the flag
+-- adds individual records to the JSON report alongside the usual aggregates.
 runBaselines :: Bool -> FilePath -> IO BaselineReport
 runBaselines includeMatches sourcePath = do
   preparation <- prepareSubmission sourcePath
@@ -137,7 +137,6 @@ runBaselines includeMatches sourcePath = do
     Left validationResult ->
       pure
         ( reportFromValidation
-            includeMatches
             "preflight"
             validationResult
         )
@@ -152,7 +151,14 @@ compileAndRun
   -> FilePath
   -> PreparedSubmission
   -> IO BaselineReport
-compileAndRun includeMatches temporaryDirectory PreparedSubmission {preparedSourceBytes, preparedToolchain} = do
+compileAndRun
+  includeMatches
+  temporaryDirectory
+  PreparedSubmission
+    { preparedSourceBytes
+    , preparedProjectRoot
+    , preparedToolchain
+    } = do
   let submissionPath = temporaryDirectory </> "Submission.hs"
       checkPath = temporaryDirectory </> "CheckSubmission.hs"
   writeStrictBytes submissionPath preparedSourceBytes
@@ -181,9 +187,11 @@ compileAndRun includeMatches temporaryDirectory PreparedSubmission {preparedSour
       removeFile checkPath
       removeFile (temporaryDirectory </> "CheckSubmission.hi")
       removeFile (temporaryDirectory </> "CheckSubmission.o")
-      writeFile
+      -- The project root is discovered from the executable, never from the
+      -- caller's working directory or submission path.
+      copyFile
+        (preparedProjectRoot </> "validator" </> "trusted-runner" </> "Main.hs")
         (temporaryDirectory </> "Main.hs")
-        trustedRunnerSource
       runnerResult <-
         buildTrustedRunner temporaryDirectory preparedToolchain
       case runnerResult of
@@ -197,7 +205,6 @@ compileAndRun includeMatches temporaryDirectory PreparedSubmission {preparedSour
     _ ->
       pure
         ( reportFromValidation
-            includeMatches
             "compile"
             validationResult
         )
@@ -490,14 +497,15 @@ withCompileDiagnostics validationResult report =
         validationDiagnostics validationResult ++ reportDiagnostics report
     }
 
+-- | Convert a pre-execution validation result. No match process has run, so the
+-- raw-match field is always omitted regardless of the command-line option.
 reportFromValidation
-  :: Bool
-  -> String
+  :: String
   -> ValidationResult
   -> BaselineReport
-reportFromValidation includeMatches phase validationResult =
+reportFromValidation phase validationResult =
   makeReport
-    includeMatches
+    False
     status
     (validationDiagnostics validationResult)
     (Just (FailureContext phase Nothing))
@@ -682,70 +690,3 @@ actionText D = "defect"
 rationalText :: Rational -> String
 rationalText value =
   show (numerator value) ++ "/" ++ show (denominator value)
-
--- | Generate the trusted per-match executable. It accepts only a registered
--- baseline and match ID, runs one fixed-seed match, and emits the protocol
--- consumed by 'parseChildResult'.
-trustedRunnerSource :: String
-trustedRunnerSource =
-  unlines
-    [ "module Main (main) where"
-    , ""
-    , "import Baselines (Baseline (..), baselineNameText, baselines)"
-    , "import Data.List (find)"
-    , "import Data.Word (Word64)"
-    , "import DevelopmentSuite"
-    , "  ( developmentSeeds"
-    , "  , developmentSimulationDepthStopProbability"
-    , "  )"
-    , "import Match"
-    , "  ( MatchConfig (..)"
-    , "  , MatchId (..)"
-    , "  , MatchResult (..)"
-    , "  , runMatch"
-    , "  )"
-    , "import qualified Submission"
-    , "import System.Environment (getArgs)"
-    , "import Text.Read (readMaybe)"
-    , ""
-    , "main :: IO ()"
-    , "main = do"
-    , "  arguments <- getArgs"
-    , "  case arguments of"
-    , "    [baselineText, identifierText] -> do"
-    , "      baseline <- requireBaseline baselineText"
-    , "      identifier <- requireMatchId identifierText"
-    , "      let config ="
-    , "            MatchConfig"
-    , "              { matchId = MatchId identifier"
-    , "              , matchSimulationDepthStopProbability ="
-    , "                  developmentSimulationDepthStopProbability"
-    , "              }"
-    , "      result <-"
-    , "        runMatch developmentSeeds config Submission.submission (baselineBot baseline)"
-    , "      putStrLn (renderResult result)"
-    , "    _ -> ioError (userError \"invalid trusted runner arguments\")"
-    , ""
-    , "requireBaseline :: String -> IO Baseline"
-    , "requireBaseline label ="
-    , "  case find ((== label) . baselineNameText . baselineName) baselines of"
-    , "    Just baseline -> pure baseline"
-    , "    Nothing -> ioError (userError \"unknown trusted baseline\")"
-    , ""
-    , "requireMatchId :: String -> IO Word64"
-    , "requireMatchId encoded ="
-    , "  case readMaybe encoded of"
-    , "    Just identifier -> pure identifier"
-    , "    Nothing -> ioError (userError \"invalid trusted match ID\")"
-    , ""
-    , "renderResult :: MatchResult -> String"
-    , "renderResult result ="
-    , "  unwords"
-    , "    [ \"OSGT_MATCH_V1\""
-    , "    , show (matchSampledSimulationDepth result)"
-    , "    , show (matchActionA result)"
-    , "    , show (matchActionB result)"
-    , "    , show (matchPayoffA result)"
-    , "    , show (matchPayoffB result)"
-    , "    ]"
-    ]

@@ -527,12 +527,15 @@ four):
 }
 ```
 
-Joint-action keys are always ordered submission/baseline. `--include-matches`
-adds a top-level `matches` array; each completed record contains `baseline`,
-`repetition`, `match_id`, `sampled_simulation_depth`, `submission_action`,
-`baseline_action`, `submission_payoff`, and `baseline_payoff`. This option is
-for researcher debugging and archival use. Simulation-call counts and runtime
-telemetry are not part of this milestone.
+Joint-action keys are always ordered submission/baseline. Once match execution
+begins, `--include-matches` adds a top-level `matches` array; each completed
+record contains `baseline`, `repetition`, `match_id`,
+`sampled_simulation_depth`, `submission_action`, `baseline_action`,
+`submission_payoff`, and `baseline_payoff`. Failures during preflight,
+submission compilation, or trusted-runner construction omit the field even
+when the option was supplied. This option is for researcher debugging and
+archival use. Simulation-call counts and runtime telemetry are not part of this
+milestone.
 
 Failure status is `compile_error`, `link_error`, `runtime_error`, `timeout`, or
 `error`. A failure object identifies the phase and, for a match failure, the
@@ -1048,10 +1051,13 @@ build.
 
 After the submission object and interface have been produced, the command
 removes the copied `Submission.hs` and the trusted type-check wrapper. Only then
-does it expose the private runner package while compiling the trusted match
-executable. GHC therefore cannot recompile the submission with the runner's
-broader package access; it can only link the already restricted interface and
-object. The submission is compiled once for the entire suite.
+does it copy the trusted-runner source from the project root located relative
+to the executable into the temporary directory and expose the private runner
+package while compiling it. Neither the caller's working directory nor the
+submission path can select that source. GHC therefore cannot recompile the
+submission with the runner's broader package access; it can only link the
+already restricted interface and object. The submission is compiled once for
+the entire suite.
 
 The command starts a fresh child process of that executable for each of the 40
 planned matches. A compilation, link, protocol, runtime, or timeout failure

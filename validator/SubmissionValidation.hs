@@ -100,6 +100,7 @@ data Toolchain = Toolchain
 
 data PreparedSubmission = PreparedSubmission
   { preparedSourceBytes :: ByteString
+  , preparedProjectRoot :: FilePath
   , preparedToolchain :: Toolchain
   }
 
@@ -192,6 +193,7 @@ prepareSubmission sourcePath
                 ( Right
                     PreparedSubmission
                       { preparedSourceBytes = sourceBytes
+                      , preparedProjectRoot = projectRoot
                       , preparedToolchain = toolchain
                       }
                 )
