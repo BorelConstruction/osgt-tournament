@@ -116,10 +116,10 @@ parseOptions JsonOutput _ ("--json" : _) = Left "--json may be specified only on
 parseOptions mode _ ("--timeout-seconds" : value : rest) =
   case readMaybe value :: Maybe Int of
     Just seconds
-      | seconds >= 0
+      | seconds > 0
           && seconds <= maxBound `div` 1000000 ->
           parseOptions mode seconds rest
-    _ -> Left "--timeout-seconds requires a non-negative whole number"
+    _ -> Left "--timeout-seconds requires a positive whole number"
 parseOptions _ _ ["--timeout-seconds"] =
   Left "--timeout-seconds requires a value"
 parseOptions _ _ (option : _) = Left ("unknown option: " ++ option)

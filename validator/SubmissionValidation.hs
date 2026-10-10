@@ -587,16 +587,14 @@ runCompiler compilerMode timeoutSeconds workingDirectory Toolchain {toolchainCom
       , "-trust"
       , "osgt-tournament"
       ]
-        ++ ghcInternalTrustArguments
+        ++ ghcInternalPackageArguments
         ++ [ "-XHaskell2010"
            , "-XSafe"
            , "-fpackage-trust"
            , "-fno-defer-type-errors"
            , "-fno-defer-typed-holes"
            , "-fno-defer-out-of-scope-variables"
-           ]
-        ++ deferDiagnosticsArguments
-        ++ [ "-i"
+           , "-i"
            , "-i."
            , "-tmpdir"
            , "."
@@ -623,18 +621,17 @@ compilerModeArguments TypecheckOnly =
   ]
 compilerModeArguments ObjectCode = ["-fobject-code", "-no-link"]
 
--- | Trust ghc-internal on GHC 9.10+, where base's implementation modules live,
--- so package-trust checking can accept imports from the public base package.
-ghcInternalTrustArguments :: [String]
-ghcInternalTrustArguments
-  | compilerVersion >= makeVersion [9, 10] = ["-trust", "ghc-internal"]
-  | otherwise = []
-
--- | Disable GHC 9.10+'s umbrella deferred-diagnostics mode so source errors
--- cannot be postponed and mistaken for successful validation.
-deferDiagnosticsArguments :: [String]
-deferDiagnosticsArguments
-  | compilerVersion >= makeVersion [9, 10] = ["-fno-defer-diagnostics"]
+-- | GHC 9.10 moved base's implementation into ghc-internal. Trust that
+-- dependency for Safe Haskell, then hide it again because -trust also exposes
+-- a package. The order prevents submissions from importing GHC.Internal.*.
+ghcInternalPackageArguments :: [String]
+ghcInternalPackageArguments
+  | compilerVersion >= makeVersion [9, 10] =
+      [ "-trust"
+      , "ghc-internal"
+      , "-hide-package"
+      , "ghc-internal"
+      ]
   | otherwise = []
 
 -- | Run a command in a Windows process job, draining both output streams while

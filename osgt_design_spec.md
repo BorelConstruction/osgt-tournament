@@ -971,7 +971,8 @@ Its adopted contract is:
 
 - The command is
   `cabal run osgt -- validate PATH [--json] [--timeout-seconds N]`; the default
-  compiler timeout is 30 seconds.
+  compiler timeout is 30 seconds, and an explicit `N` must be a positive whole
+  number.
 - `PATH` names one UTF-8 `.hs` file no larger than 1 MiB. The original filename
   is unrestricted. The checker copies its bytes unchanged into a new temporary
   directory as `Submission.hs`, and does not load neighboring files or build
@@ -986,7 +987,10 @@ Its adopted contract is:
   unit is taken from the checker build's package database rather than adding
   repository source directories to the import path.
 - All Safe-compatible `base` modules are available. Private runner modules and
-  the hidden `Bot` and `StrategyM` constructors remain unavailable.
+  the hidden `Bot` and `StrategyM` constructors remain unavailable. On GHC
+  9.10+, `ghc-internal` is trusted only as `base`'s implementation dependency
+  and then explicitly hidden again; submissions cannot import
+  `GHC.Internal.*` modules directly.
 - Before GHC starts, a fail-closed text preflight rejects any submitted UTF-8
   source containing the literal character sequence `{-#`, including in code,
   comments, string or character literals, and malformed text. Therefore no

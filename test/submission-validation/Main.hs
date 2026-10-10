@@ -105,7 +105,7 @@ runAllTests = do
     testHostileWorkingDirectory context
   runNamed "does not retain state between Submission files" $
     testSequentialSubmissions context
-  runNamed "reports a zero-second compiler timeout" $ testTimeout context
+  runNamed "rejects a zero-second compiler timeout" $ testZeroTimeout context
   runNamed "reports checker setup failures" $ testCheckerFailure context
   runNamed "supports human-readable output" $ testHumanReadableOutput context
 
@@ -128,6 +128,7 @@ rejectedFixtures =
   , "reject-wrong-type.hs"
   , "reject-wrong-module.hs"
   , "reject-private-import.hs"
+  , "reject-ghc-internal-import.hs"
   , "reject-hidden-constructor.hs"
   , "reject-unsafe-perform-io.hs"
   , "reject-defer-type-errors.hs"
@@ -288,8 +289,8 @@ testSequentialSubmissions context =
     thirdResult <- runJsonValidator context [] Nothing thirdSource []
     assertValidation "accepted" thirdResult
 
-testTimeout :: TestContext -> IO ()
-testTimeout context = do
+testZeroTimeout :: TestContext -> IO ()
+testZeroTimeout context = do
   source <- fixturePath "accept-always-cooperate.hs"
   result <-
     runJsonValidator
@@ -298,7 +299,7 @@ testTimeout context = do
       Nothing
       source
       ["--timeout-seconds", "0"]
-  assertValidation "timeout" result
+  assertValidation "error" result
 
 testCheckerFailure :: TestContext -> IO ()
 testCheckerFailure context = do

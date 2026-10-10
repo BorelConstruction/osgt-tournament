@@ -40,9 +40,9 @@ cabal run osgt -- validate path\to\strategy.hs --json
 cabal run osgt -- validate path\to\strategy.hs --json --timeout-seconds 30
 ```
 
-The default compiler timeout is 30 seconds. A zero-second timeout is accepted
-for testing. Human output begins with the status. JSON mode writes exactly one
-object to standard output:
+The default compiler timeout is 30 seconds. An explicit timeout must be a
+positive whole number. Human output begins with the status. JSON mode writes
+exactly one object to standard output:
 
 ```json
 {"status":"accepted","diagnostics":[]}
@@ -53,8 +53,7 @@ object to standard output:
 source rejection with code 1, and checker errors or timeouts with code 2.
 Warnings are returned as diagnostics but do not cause rejection.
 
-The checker copies at most 1 MiB of the source, byte for byte, into a fresh
-temporary directory as `Submission.hs`. It compiles a trusted wrapper with
+The checker compiles a trusted wrapper with
 GHC's `-fno-code` mode and never evaluates `submission`. Neighboring modules
 and submitted Cabal configuration are not loaded. Only `base` and the public
 `GameAPI` package are exposed; private runner modules and hidden constructors
@@ -102,10 +101,7 @@ Development suite `development-v2` always runs all four public baselines:
   returns `C` when simulation returns `Nothing`.
 - `coin_toss` uses `uniform 2`, returning `C` for zero and `D` for one.
 
-Each baseline gets ten matches, with the submission always as player A. The
-strategies cannot observe that engine-internal position, and the game and
-simulation interface are symmetric, so running a second ten-match block as B
-would only add more random samples rather than cover another strategic case.
+Each baseline gets ten matches, with the submission always as player A.
 Match IDs are permanently assigned in registry order: `cooperate` uses 1--10,
 `defect` 11--20, `fair` 21--30, and `coin_toss` 31--40. New baselines are
 appended rather than changing these assignments.
