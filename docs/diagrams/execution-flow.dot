@@ -1,0 +1,235 @@
+digraph ExecutionFlow {
+  graph [
+    rankdir=TB,
+    bgcolor="#FFFFFF",
+    pad=0.24,
+    nodesep=0.32,
+    ranksep=0.48,
+    splines=polyline,
+    outputorder=edgesfirst,
+    fontname="Arial",
+    fontsize=18,
+    label="Submitted-bot execution flow",
+    labelloc=t,
+    labeljust=c
+  ];
+
+  node [
+    shape=box,
+    style="rounded,filled",
+    color="#4B5563",
+    fillcolor="#F8FAFC",
+    fontcolor="#172033",
+    fontname="Arial",
+    fontsize=11,
+    margin="0.15,0.09",
+    penwidth=1.1
+  ];
+
+  edge [
+    color="#64748B",
+    fontcolor="#334155",
+    fontname="Arial",
+    fontsize=9,
+    arrowsize=0.72,
+    penwidth=1.05
+  ];
+
+  validate_cli [
+    fillcolor="#DCEAF7",
+    color="#36698C",
+    label=<<B>cabal run osgt -- validate PATH ...</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">runValidationCommand</FONT>>
+  ];
+  baselines_cli [
+    fillcolor="#DCEAF7",
+    color="#36698C",
+    label=<<B>cabal run osgt -- baselines PATH ...</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">runBaselinesCommand</FONT>>
+  ];
+  parse_validate [
+    label=<<B>Parse validate options</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">parseCommand</FONT>>
+  ];
+  parse_baselines [
+    label=<<B>Parse baseline options</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">parseBaselinesArguments</FONT>>
+  ];
+
+  preflight [
+    fillcolor="#DDEFE3",
+    color="#3D7650",
+    label=<<B>Read and constrain submission;</B><BR/><B>discover toolchain</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">prepareSubmission</FONT>>
+  ];
+
+  validate_early_output [
+    fillcolor="#E9E4F3",
+    color="#6E5D88",
+    label=<<B>Emit ValidationResult</B><BR/>argument or preflight outcome<BR/>human / JSON; exit 1 or 2>
+  ];
+  baseline_preflight_output [
+    fillcolor="#F3E5EA",
+    color="#8A5968",
+    label=<<B>Encode BaselineReport as JSON</B><BR/>preflight or infrastructure failure<BR/><FONT FACE="Consolas" POINT-SIZE="10">encodeBaselineReport</FONT>; exit 1 or 2>
+  ];
+
+  typecheck [
+    fillcolor="#FFF0CC",
+    color="#9A6A16",
+    label=<<B>Typecheck wrapper and submission</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">runCompiler TypecheckOnly</FONT>>
+  ];
+  classify_typecheck [
+    shape=diamond,
+    style="filled",
+    fillcolor="#FFF8E8",
+    color="#9A6A16",
+    margin="0.10,0.06",
+    label=<<B>Classify compiler outcome</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">classifyCompilation TypecheckOnly</FONT>>
+  ];
+  typecheck_probe [
+    fillcolor="#FFF0CC",
+    color="#9A6A16",
+    label=<<B>Compile known-good probe</B><BR/>in TypecheckOnly mode<BR/><FONT FACE="Consolas" POINT-SIZE="10">runCompiler</FONT>>
+  ];
+  validate_compile_output [
+    fillcolor="#E9E4F3",
+    color="#6E5D88",
+    label=<<B>Emit ValidationResult</B><BR/>accepted, rejected, timeout, or error<BR/>human / JSON; exit 0, 1, or 2>
+  ];
+
+  object_compile [
+    fillcolor="#FFF0CC",
+    color="#9A6A16",
+    label=<<B>Compile submission into object files</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">runCompiler ObjectCode</FONT>>
+  ];
+  classify_object [
+    shape=diamond,
+    style="filled",
+    fillcolor="#FFF8E8",
+    color="#9A6A16",
+    margin="0.10,0.06",
+    label=<<B>Classify compiler outcome</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">classifyCompilation ObjectCode</FONT>>
+  ];
+  object_probe [
+    fillcolor="#FFF0CC",
+    color="#9A6A16",
+    label=<<B>Compile known-good probe</B><BR/>in ObjectCode mode<BR/><FONT FACE="Consolas" POINT-SIZE="10">runCompiler</FONT>>
+  ];
+  baseline_compile_output [
+    fillcolor="#F3E5EA",
+    color="#8A5968",
+    label=<<B>Encode BaselineReport as JSON</B><BR/>submission compile failure<BR/><FONT FACE="Consolas" POINT-SIZE="10">encodeBaselineReport</FONT>; exit 1 or 2>
+  ];
+  clean [
+    label=<<B>Require Submission.hi / Submission.o;</B><BR/>remove source and wrapper<BR/><FONT FACE="Consolas" POINT-SIZE="10">compileAndRun</FONT>>
+  ];
+  runner_compile [
+    fillcolor="#FFF0CC",
+    color="#9A6A16",
+    label=<<B>Compile trusted runner into Main.o</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">buildTrustedRunner</FONT>>
+  ];
+  link [
+    fillcolor="#FFF0CC",
+    color="#9A6A16",
+    label=<<B>Link Main.o + Submission.o</B><BR/>into runner executable<BR/><FONT FACE="Consolas" POINT-SIZE="10">buildTrustedRunner</FONT>>
+  ];
+  baseline_build_output [
+    fillcolor="#F3E5EA",
+    color="#8A5968",
+    label=<<B>Encode BaselineReport as JSON</B><BR/>runner compile / link failure<BR/><FONT FACE="Consolas" POINT-SIZE="10">encodeBaselineReport</FONT>; exit 2>
+  ];
+
+  more_matches [
+    shape=diamond,
+    style="filled",
+    fillcolor="#F3F4F6",
+    label=<<B>More DevelopmentMatch</B><BR/>values?>
+  ];
+  match_loop [
+    fillcolor="#DDEFE3",
+    color="#3D7650",
+    label=<<B>Start next planned match</B><BR/>in a fresh child process<BR/><FONT FACE="Consolas" POINT-SIZE="10">runDevelopmentMatches</FONT>>
+  ];
+  run_match [
+    fillcolor="#E2EDF2",
+    color="#467080",
+    label=<<B>Execute submission as A</B><BR/>and baseline as B<BR/><FONT FACE="Consolas" POINT-SIZE="10">trusted Main.main -&gt; runMatch</FONT>>
+  ];
+  retain [
+    label=<<B>Parse and retain MatchRecord</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">parseChildResult; normalizeMatch</FONT>>
+  ];
+  timeout_stop [
+    fillcolor="#F7DDDD",
+    color="#A84949",
+    label=<<B>Stop: timeout</B><BR/>5-second match limit;<BR/>retain completed matches>
+  ];
+  runtime_stop [
+    fillcolor="#F7DDDD",
+    color="#A84949",
+    label=<<B>Stop: runtime_error</B><BR/>child exits nonzero;<BR/>retain completed matches>
+  ];
+  protocol_stop [
+    fillcolor="#F7DDDD",
+    color="#A84949",
+    label=<<B>Stop: error</B><BR/>bad runner protocol;<BR/>retain completed matches>
+  ];
+  summarize [
+    fillcolor="#DDEFE3",
+    color="#3D7650",
+    label=<<B>Summarize completed records</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">makeReport; summarizeMatches</FONT>>
+  ];
+  baseline_match_output [
+    fillcolor="#E9E4F3",
+    color="#6E5D88",
+    label=<<B>Encode BaselineReport as JSON</B><BR/>complete or partial match results<BR/><FONT FACE="Consolas" POINT-SIZE="10">encodeBaselineReport</FONT>; exit 0 or 2>
+  ];
+
+  { rank=same; validate_cli; baselines_cli; }
+  { rank=same; parse_validate; parse_baselines; }
+  { rank=same; validate_early_output; typecheck; object_compile; baseline_preflight_output; }
+  { rank=same; classify_typecheck; classify_object; }
+  { rank=same; typecheck_probe; object_probe; clean; baseline_compile_output; }
+  { rank=same; runner_compile; baseline_build_output; }
+  { rank=same; summarize; match_loop; }
+  { rank=same; runtime_stop; protocol_stop; timeout_stop; retain; }
+
+  validate_early_output -> typecheck -> object_compile -> baseline_preflight_output [style=invis, weight=100];
+  runtime_stop -> protocol_stop -> timeout_stop -> retain [style=invis, weight=100];
+
+  validate_cli -> parse_validate;
+  baselines_cli -> parse_baselines;
+  parse_validate -> preflight;
+  parse_baselines -> preflight;
+
+  parse_validate -> validate_early_output [label="bad arguments", color="#A84949", fontcolor="#8C3434"];
+  preflight -> validate_early_output [label="validate: failure / exception", color="#A84949", fontcolor="#8C3434"];
+  parse_baselines -> baseline_preflight_output [label="bad arguments", color="#A84949", fontcolor="#8C3434"];
+  preflight -> baseline_preflight_output [label="baselines: returned failure\nor setup exception", color="#A84949", fontcolor="#8C3434"];
+
+  preflight -> typecheck [label="validate: prepared"];
+  typecheck -> classify_typecheck;
+  classify_typecheck -> validate_compile_output [label="success or timeout"];
+  classify_typecheck -> typecheck_probe [label="nonzero exit"];
+  typecheck_probe -> validate_compile_output [label="source rejected or\nenvironment broken"];
+
+  preflight -> object_compile [label="baselines: prepared"];
+  object_compile -> classify_object;
+  classify_object -> baseline_compile_output [label="timeout", color="#A84949", fontcolor="#8C3434"];
+  classify_object -> object_probe [label="nonzero exit"];
+  object_probe -> baseline_compile_output [label="source rejected or\nenvironment broken", color="#A84949", fontcolor="#8C3434"];
+  classify_object -> clean [label="accepted"];
+  clean -> runner_compile;
+  runner_compile -> baseline_build_output [label="failure or timeout", color="#A84949", fontcolor="#8C3434"];
+  runner_compile -> link [label="success"];
+  link -> baseline_build_output [label="failure or timeout", color="#A84949", fontcolor="#8C3434"];
+  link -> more_matches [label="success"];
+
+  more_matches -> match_loop [label="yes", color="#3D7650", fontcolor="#315F41"];
+  match_loop -> run_match;
+  run_match -> retain [label="valid six-field result"];
+  retain -> more_matches [label="next", color="#3D7650", fontcolor="#315F41", constraint=false, tailport=e, headport=e];
+  run_match -> timeout_stop [label="timeout", color="#A84949", fontcolor="#8C3434"];
+  run_match -> runtime_stop [label="nonzero exit", color="#A84949", fontcolor="#8C3434"];
+  run_match -> protocol_stop [label="malformed output", color="#A84949", fontcolor="#8C3434"];
+  more_matches -> summarize [label="no"];
+  timeout_stop -> baseline_match_output [color="#A84949"];
+  runtime_stop -> baseline_match_output [color="#A84949"];
+  protocol_stop -> baseline_match_output [color="#A84949"];
+  summarize -> baseline_match_output;
+}

@@ -1,0 +1,291 @@
+digraph ReportConstruction {
+  graph [
+    rankdir=TB,
+    bgcolor="#ffffff",
+    fontname="Arial",
+    fontsize=19,
+    label="Report construction",
+    labelloc=t,
+    nodesep=0.28,
+    ranksep=0.46,
+    pad=0.20,
+    margin=0,
+    newrank=true,
+    outputorder=edgesfirst,
+    splines=polyline
+  ];
+
+  node [
+    shape=box,
+    style="filled",
+    color="#526173",
+    fillcolor="#eef4fa",
+    fontcolor="#172333",
+    fontname="Arial",
+    fontsize=10.5,
+    margin="0.13,0.09",
+    penwidth=1.1
+  ];
+
+  edge [
+    color="#526173",
+    fontcolor="#344253",
+    fontname="Arial",
+    fontsize=8.8,
+    arrowsize=0.70,
+    penwidth=1.1
+  ];
+
+  subgraph cluster_completed_match {
+    label="Completed match: child output joined with the parent schedule";
+    color="#b9c7d8";
+    fontcolor="#344253";
+    fontsize=11.5;
+    style="rounded";
+    margin=14;
+
+    development_match [
+      label="DevelopmentMatch\nbaseline, repetition, MatchId"
+    ];
+    runner_arguments [
+      label="runnerArguments\nbaseline + MatchId",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+    run_process [
+      label="runCapturedProcess",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+    run_match [
+      label="trusted runner: runMatch\nproduces MatchResult\ndepth + A/B actions/payoffs",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+    render_result [
+      label="renderResult\nOSGT_MATCH_V1 text\n(six fields)",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+
+    process_result [
+      label="ProcessResult\nexit/timeout + CapturedOutput"
+    ];
+    parse_child [
+      label="parseChildResult\nproduces ChildMatchResult\ndepth + A/B actions/payoffs",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+    normalize [
+      label="normalizeMatch\nconstructs MatchRecord\nrole-named gameplay values",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+    ordered_records [
+      label="runDevelopmentMatches\nprepends to completed (reverse order), then reverses\n[MatchRecord] in schedule order",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+
+    { rank=same; development_match; runner_arguments; run_process; run_match; render_result; }
+    { rank=same; ordered_records; normalize; parse_child; process_result; }
+
+    development_match -> runner_arguments;
+    runner_arguments -> run_process [label="arguments"];
+    run_process -> run_match [label="fresh child"];
+    run_match -> render_result [label="MatchResult"];
+    render_result -> process_result [label="captured stdout"];
+    run_process -> process_result [label="returns", constraint=false];
+
+    ordered_records -> normalize -> parse_child -> process_result [
+      style=invis,
+      weight=100
+    ];
+    process_result -> parse_child [
+      label="ExitSuccess",
+      color="#287e68",
+      fontcolor="#216653",
+      constraint=false
+    ];
+    parse_child -> normalize [
+      label="ChildMatchResult",
+      color="#287e68",
+      fontcolor="#216653",
+      constraint=false
+    ];
+    normalize -> ordered_records [
+      label="prepend MatchRecord",
+      color="#287e68",
+      fontcolor="#216653",
+      constraint=false
+    ];
+    development_match -> normalize [
+      label="schedule identity",
+      constraint=false
+    ];
+  }
+
+  subgraph cluster_report_assembly {
+    label="Report assembly: new values, not mutation";
+    color="#b9c7d8";
+    fontcolor="#344253";
+    fontsize=11.5;
+    style="rounded";
+    margin=14;
+
+    summarize [
+      label="summarizeMatches / foldSummary\n[BaselineSummary]\nActionCounts + JointActionCounts + PayoffSummary",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+    ok_metadata [
+      label="Completion metadata\nBenchmarkOk + compile diagnostics\n+ failure = Nothing",
+      fillcolor="#e7f6ef",
+      color="#287e68"
+    ];
+    failure_metadata [
+      label="Early-stop metadata\nBenchmarkStatus + diagnostics\n+ FailureContext",
+      fillcolor="#fdeceb",
+      color="#b2483d",
+      fontcolor="#5f241f"
+    ];
+    make_report [
+      label="makeReport\nconstructs BaselineReport",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+
+    { rank=same; summarize; ok_metadata; failure_metadata; }
+    summarize -> ok_metadata -> failure_metadata [style=invis, weight=100];
+    summarize -> make_report [label="reportResults"];
+    ok_metadata -> make_report [label="normal completion"];
+    failure_metadata -> make_report [label="execution stopped"];
+  }
+
+  ordered_records -> summarize [label="completed records"];
+  ordered_records -> make_report [
+    label="raw matches when requested",
+    constraint=false
+  ];
+  process_result -> failure_metadata [
+    label="timeout / nonzero exit\nno record for failed match",
+    color="#b2483d",
+    fontcolor="#8d342c"
+  ];
+  parse_child -> failure_metadata [
+    label="malformed / truncated\nno record for failed match",
+    color="#b2483d",
+    fontcolor="#8d342c"
+  ];
+
+  subgraph cluster_early_stop {
+    label="Before matches: no completed records";
+    color="#e2b8b4";
+    fontcolor="#6d302b";
+    fontsize=11.5;
+    style="rounded";
+    margin=14;
+
+    validation_failure [
+      label="ValidationResult\npreflight or submission-compile failure"
+    ];
+    report_from_validation [
+      label="reportFromValidation\nBaselineReport; records = []\nincludeMatches = False",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+    build_failure [
+      label="ProcessResult\nrunner compile/link failure"
+    ];
+    empty_failure_report [
+      label="emptyFailureReport\nBaselineReport; records = []",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+    accepted_validation [
+      label="ValidationResult\nValidationAccepted\n+ submission diagnostics"
+    ];
+    with_compile_diagnostics [
+      label="withCompileDiagnostics\nconstructs a new BaselineReport",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+
+    { rank=same; validation_failure; build_failure; accepted_validation; }
+    { rank=same; report_from_validation; empty_failure_report; with_compile_diagnostics; }
+    validation_failure -> build_failure -> accepted_validation [style=invis, weight=100];
+    report_from_validation -> empty_failure_report [style=invis, weight=100];
+    validation_failure -> report_from_validation;
+    build_failure -> empty_failure_report;
+    empty_failure_report -> with_compile_diagnostics [label="BaselineReport"];
+    accepted_validation -> with_compile_diagnostics [
+      label="prepend diagnostics",
+      style=dashed
+    ];
+  }
+
+  baseline_report [
+    label="Final BaselineReport\nstatus + [BaselineSummary] + diagnostics\n+ Maybe FailureContext + Maybe [MatchRecord]",
+    fillcolor="#dff2ff",
+    color="#28749b",
+    penwidth=1.5
+  ];
+
+  make_report -> baseline_report [label="new value"];
+  report_from_validation -> baseline_report [label="new value"];
+  with_compile_diagnostics -> baseline_report [label="new value"];
+  make_report -> validation_failure [style=invis, weight=100];
+  make_report -> build_failure [style=invis, weight=100];
+
+  subgraph cluster_encoding {
+    label="Encoding and command result";
+    color="#b9c7d8";
+    fontcolor="#344253";
+    fontsize=11.5;
+    style="rounded";
+    margin=14;
+
+    suite_constants [
+      label="DevelopmentSuite constants\nbaseline_set + settings",
+      shape=note,
+      fillcolor="#f7f8fa"
+    ];
+    encode [
+      label="ToJSON BaselineReport\n/ encodeBaselineReport",
+      style="rounded,filled",
+      fillcolor="#fff5d9",
+      color="#9b7a2f"
+    ];
+    json_output [
+      label="One JSON object on stdout",
+      fillcolor="#e7f6ef",
+      color="#287e68",
+      penwidth=1.4
+    ];
+    exit_code [
+      label="benchmarkExitCode\nexit 0, 1, or 2",
+      fillcolor="#e7f6ef",
+      color="#287e68",
+      penwidth=1.4
+    ];
+
+    { rank=same; suite_constants; encode; json_output; }
+    suite_constants -> encode [label="added at encoding"];
+    encode -> json_output;
+  }
+
+  baseline_report -> encode;
+  baseline_report -> exit_code;
+}

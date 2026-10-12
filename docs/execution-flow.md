@@ -1,0 +1,313 @@
+# Submission execution flow
+
+## Overview
+
+The submitted-file CLI is `osgt`. It currently has two useful command paths:
+`validate`, which only checks source and types, and `baselines`, which compiles
+and runs the bot in the fixed `development-v2` suite. There is not yet a general
+final-tournament CLI. The separate `osgt-example` executable runs the two
+repository examples and does not accept a submission path. These entry points
+are defined in [`osgt-tournament.cabal`](../osgt-tournament.cabal#L67-L93) and
+their `main` functions in
+[`validator/Main.hs`](../validator/Main.hs#L37-L98) and
+[`app/Main.hs`](../app/Main.hs#L15-L29).
+
+Both submitted-file commands first read the single source file and run the same
+preflight. After that they deliberately diverge: `validate` asks GHC only to
+typecheck, while `baselines` creates object files, builds a trusted executable,
+and starts a fresh copy of that executable for every match.
+
+[![Execution flow from the two osgt commands through preflight, compilation, match execution, failures, and final output](diagrams/execution-flow.svg)](diagrams/execution-flow.svg)
+
+[Open the full-size execution-flow SVG](diagrams/execution-flow.svg) |
+[Edit the execution-flow DOT source](diagrams/execution-flow.dot)
+
+The merged preflight node above represents the same function being called from
+the two paths, not state shared between two CLI invocations. Invalid arguments
+and unexpected orchestration exceptions are caught at the CLI boundary and
+rendered as command-appropriate error output
+([`validator/Main.hs`](../validator/Main.hs#L44-L84)).
+
+### Shared preflight
+
+`prepareSubmission` requires Windows and a `.hs` path, accepts at most 1 MiB
+(reading one extra byte to detect oversize input), requires UTF-8, and rejects
+the literal sequence `{-#` anywhere in the text. It then locates this project
+from the trusted executable rather than the caller's
+directory, selects the matching GHC, and identifies the exact public API and
+private runner package units. Its successful result is a `PreparedSubmission`
+containing the original bytes, trusted project root, and `Toolchain`; it does
+not yet compile or execute the bot. See
+[`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L92-L105),
+[`prepareSubmission`](../validator/SubmissionValidation.hs#L160-L237), and the
+literal pragma scan in
+[`SubmissionPragmas.hs`](../validator/SubmissionPragmas.hs#L7-L33).
+
+## Compilation stages
+
+Every submission compilation performed by `runCompiler` uses a fresh temporary
+directory, a sanitized environment, Haskell 2010, Safe Haskell with package
+trust, no deferred type errors, and only `base` plus the public `GameAPI`
+package. The generated `CheckSubmission.hs` imports the copied `Submission.hs`
+and binds `Submission.submission` at type `GameAPI.Bot`. That makes GHC check the
+module name, export, and type without evaluating the value
+([`submissionWrapperSource`](../validator/SubmissionValidation.hs#L829-L841),
+[`runCompiler`](../validator/SubmissionValidation.hs#L556-L622)).
+
+| Stage | `validate` | `baselines` |
+| --- | --- | --- |
+| Shared source/toolchain preflight | Yes | Yes |
+| Submission GHC mode | `TypecheckOnly` | `ObjectCode` |
+| Known-good probe | Only after a nonzero submission compile, in the same mode | Only after a nonzero submission compile, in the same mode |
+| Compile trusted runner | No | Yes |
+| Link executable | No | Yes |
+| Execute submitted bot | Never | In up to 40 match children: one final player-A call per match, plus any calls made by nested simulations |
+
+The individual tool and compiler invocations are:
+
+1. **Toolchain verification, both commands.** During preflight,
+   `discoverToolchain` runs `cabal path` and then the selected GHC with
+   `--numeric-version`. The latter is a compiler executable invocation, but it
+   only verifies the version; it reads no submission source and produces no
+   build artifact. Package registration files supply the exact unit IDs used by
+   later stages
+   ([`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L326-L410)).
+
+2. **Validation typecheck.** `validateSubmission` writes the submitted bytes as
+   temporary `Submission.hs`, writes generated `CheckSubmission.hs`, and runs
+   GHC `--make CheckSubmission.hs` with `TypecheckOnly`. That mode adds
+   `-fno-code -fno-write-interface`, so GHC reads and checks both source files
+   and their allowed package interfaces but produces neither `.hi` nor `.o`
+   files. Diagnostics feed the final `ValidationResult`; there is no later
+   consumer and the temporary directory is removed. This is the end of a
+   successful `validate` path
+   ([`validateSubmission`](../validator/SubmissionValidation.hs#L135-L158)).
+
+3. **Conditional known-good probe.** If either primary submission compilation
+   exits nonzero, `classifyCompilation` creates a separate `trusted-probe`
+   directory containing the same wrapper and a generated, known-good
+   always-cooperate `Submission.hs`, then invokes `runCompiler` again in the
+   same mode. Probe success means the user's source was rejected; probe failure
+   or timeout means the compiler/package environment is broken. A timeout in
+   the primary compile is reported immediately and does not run the probe. Any
+   probe artifacts are disposable and never enter a runner
+   ([`classifyCompilation`](../validator/SubmissionValidation.hs#L239-L295),
+   [`trustedProbeSource`](../validator/SubmissionValidation.hs#L843-L854)).
+
+4. **Baseline submission object generation.** `compileAndRun` creates temporary
+   `Submission.hs` and `CheckSubmission.hs`, then runs GHC `--make` with
+   `ObjectCode`, which adds `-fobject-code -no-link`. This single invocation
+   performs the same parsing, import, safety, and type checks as validation and
+   produces `Submission.hi`, `Submission.o`, `CheckSubmission.hi`, and
+   `CheckSubmission.o`. There is no preceding `TypecheckOnly` call. The wrapper
+   artifacts only prove the interface and are never linked; `Submission.hi` is
+   needed to compile the runner and `Submission.o` is needed by the linker
+   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L147-L221)).
+
+5. **Trusted runner object generation.** After confirming the two submission
+   artifacts, `compileAndRun` deletes both copied source files and the wrapper's
+   `.hi` and `.o`. Only then does it copy the repository-controlled
+   `validator/trusted-runner/Main.hs` into the temporary directory as `Main.hs`.
+   `buildTrustedRunner` invokes GHC with `-c Main.hs`, now exposing the private
+   `runner-internal` package. GHC reads `Main.hs`, `Submission.hi`, and package
+   interfaces and produces `Main.hi` and `Main.o`. Since `Submission.hs` is
+   gone, this broader compiler context cannot recompile the untrusted source
+   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L181-L278)).
+
+6. **Linking.** A separate GHC invocation reads `Main.o`, `Submission.o`, and
+   the installed libraries and writes `osgt-baseline-runner.exe`. A nonzero
+   runner-object compile is reported as `link_error` with phase
+   `trusted_runner_compile`; a nonzero linker exit is `link_error` with phase
+   `link`. Either invocation can instead produce `timeout`. None of these
+   stages executes the bot
+   ([`buildTrustedRunner`](../validator/SubmissionBenchmarks.hs#L279-L343)).
+
+7. **Running the executable.** This is not a compiler stage. For each planned
+   match, the parent passes a baseline name and match ID to a fresh runner
+   process. The runner builds the fixed `MatchConfig`; the first submitted code
+   runs inside `runMatch`, when `runBot`/`runAt` makes the final player-A call.
+   Later simulations can invoke it additional times. Thus object generation and
+   linking do not test termination or runtime behavior
+   ([`trusted-runner/Main.hs`](../validator/trusted-runner/Main.hs#L22-L41),
+   [`Simulation.hs`](../core/Simulation.hs#L36-L69)).
+
+All GHC compilation and link calls on the baseline path have a fixed 30-second
+wall timeout; each match process has five seconds. `runCapturedProcess` drains
+bounded stdout/stderr concurrently and terminates the Windows process job on a
+timeout ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L124-L128),
+[`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L637-L711)).
+The toolchain setup commands also have 30-second timeouts, but a setup timeout
+is an initialization error, not a submission or match `timeout` status.
+These process boundaries provide timeouts and cleanup, not a filesystem,
+network, memory, or CPU security sandbox.
+
+### What a match does
+
+`developmentMatches` is a fixed list of 40 `DevelopmentMatch` values: ten each
+against `cooperate`, `defect`, `fair`, and `coin_toss`, with stable match IDs
+1 through 40. The suite fixes the depth stop probability at `1/3` and uses
+public development seeds
+([`DevelopmentSuite.hs`](../core/DevelopmentSuite.hs#L22-L83),
+[`Baselines.hs`](../core/Baselines.hs#L17-L65)).
+
+Inside the child, `runMatch` derives a depth seed and separate A/B bot seeds
+from the match ID. It samples one maximum simulation depth, runs the submission
+as player A, then the baseline as player B with that same depth, and scores only
+their two final actions. A call to `simulate` runs the target bot one level
+shallower, returns `Nothing` at depth zero, and shares the caller's random
+stream; simulated actions do not receive payoffs
+([`Match.hs`](../core/Match.hs#L59-L112),
+[`Simulation.hs`](../core/Simulation.hs#L18-L69),
+[`Game.hs`](../core/Game.hs#L10-L15)).
+
+The child renders its `MatchResult` as exactly
+`OSGT_MATCH_V1 depth actionA actionB payoffA payoffB`. An uncaught bot error
+makes the child exit nonzero; nontermination reaches the five-second timeout;
+and extra protocol tokens, truncated output, or malformed stdout fails parsing.
+Each case stops the suite without inventing an action or payoff
+([`renderResult`](../validator/trusted-runner/Main.hs#L56-L65),
+[`runDevelopmentMatches`](../validator/SubmissionBenchmarks.hs#L345-L445)).
+
+## Report construction
+
+The child uses positional A/B values, while the parent owns the schedule
+metadata. `normalizeMatch` is the point where those two sources are joined and
+renamed to the semantic roles "submission" and "baseline".
+
+[![Report construction data flow from match and failure values through BaselineReport to JSON output](diagrams/report-construction.svg)](diagrams/report-construction.svg)
+
+[Open the full-size report-construction SVG](diagrams/report-construction.svg) |
+[Edit the report-construction DOT source](diagrams/report-construction.dot)
+
+`MatchResult` originates in trusted `runMatch`; it has gameplay values but no
+baseline name, repetition, or match ID
+([`Match.hs`](../core/Match.hs#L47-L57)). `DevelopmentMatch` supplies those
+planned identifiers. The parent-side report types are defined together in
+[`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L57-L122):
+
+- `ChildMatchResult` is the validated parent-side decoding of the six protocol
+  fields.
+- `MatchRecord` combines that decoded result with its planned
+  `DevelopmentMatch`, adding the schedule identity and participant roles.
+- `BaselineSummary` combines completed records for one baseline into match and
+  action counts, joint-action counts, and total/mean payoffs. There is no
+  across-baseline grand total.
+- `BaselineReport` carries the overall `BenchmarkStatus`, summaries,
+  diagnostics, optional `FailureContext`, and optionally the completed
+  `MatchRecord` values.
+
+At final construction, `reportStatus` comes from the branch that ended the
+run; `reportResults` is derived only from completed records; and
+`reportDiagnostics` carries preflight or submission-compiler messages plus any
+message/output from the failing build or match stage. `reportFailure` records
+that stage and adds the planned `DevelopmentMatch` only for a match-level
+failure. `reportMatches` is `Just` the completed records only when match
+execution was reached and `--include-matches` was requested; otherwise it is
+`Nothing`. Submission object-compile diagnostics are passed into success and
+match-failure reports directly. For a trusted-runner compile or link failure,
+`withCompileDiagnostics` prepends them to that stage's diagnostics; output from
+a successful trusted-runner compile/link is not carried into a success report.
+
+`runDevelopmentMatches` prepends each successful record to a `completed` list
+and reverses the list when it stops, restoring schedule order. `makeReport`
+passes those records to `summarizeMatches`, which visits baselines in registry
+order, omits any baseline with no completed match, and uses `foldSummary` to
+construct counts and totals before calculating means. A partially completed
+baseline therefore gets a partial summary
+([`makeReport`](../validator/SubmissionBenchmarks.hs#L473-L487),
+[`summarizeMatches`](../validator/SubmissionBenchmarks.hs#L525-L586)).
+
+Nothing in this report pipeline is mutated. Haskell record-update syntax in
+`addRecord` and `withCompileDiagnostics` constructs a new record; the recursive
+loop likewise carries a new list on each call. In particular, "updating a
+report" means returning a new `BaselineReport`, not changing an existing value
+([`withCompileDiagnostics`](../validator/SubmissionBenchmarks.hs#L493-L498)).
+
+The fixed `baseline_set` and `settings` fields are not stored in
+`BaselineReport`. Its `ToJSON` instance adds them from `DevelopmentSuite`
+constants during encoding. The same instances omit `failure` when it is
+`Nothing` and omit `matches` when it is `Nothing`
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L588-L676)).
+
+### Reports when execution stops early
+
+| Stop point | Report contents |
+| --- | --- |
+| Preflight returns `Left ValidationResult` | `results: []`; source rejection becomes `compile_error`, another returned preparation error becomes `error`; `failure.phase` is `preflight`; `matches` is omitted even if requested. A thrown setup exception instead follows the `infrastructure` row. |
+| Submission object compile | `results: []`; status is `compile_error`, `timeout`, or `error`; phase is `compile`; `matches` is omitted. |
+| Trusted runner compile or link | `results: []`; status is `link_error` or `timeout`; phase is `trusted_runner_compile` or `link`; `matches` is omitted. Submission compiler diagnostics are carried forward. |
+| Match child | Status is `runtime_error`, `timeout`, or `error`; `failure` also names the planned baseline, repetition, and match ID. Summaries and requested raw records contain only earlier completed matches. If the first match fails, `results` is empty and requested `matches` is present as `[]`. |
+| CLI/orchestration exception | A fresh `error` report with phase `infrastructure`, empty results, diagnostics, and no `matches`. |
+
+`reportFromValidation`, `emptyFailureReport`, and the match-loop calls to
+`makeReport` construct these variants
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L345-L523)).
+The failed match itself appears only as context and contributes no action or
+score. `validate` does not construct a `BaselineReport`; it directly renders a
+`ValidationResult { validationStatus, validationDiagnostics }`
+([`validator/Main.hs`](../validator/Main.hs#L130-L153)).
+
+## Concrete walkthrough: always cooperate
+
+The existing minimal fixture is:
+
+```haskell
+module Submission (submission) where
+
+import GameAPI
+
+submission :: Bot
+submission = bot (const (pure C))
+```
+
+Source: [`accept-always-cooperate.hs`](../test/submission-validation/fixtures/accept-always-cooperate.hs#L1-L6).
+Run it through the complete submitted-bot path with:
+
+```text
+cabal run osgt -- baselines test/submission-validation/fixtures/accept-always-cooperate.hs --include-matches
+```
+
+1. `Main.main` selects `runBaselinesCommand`, which calls `runBaselines`. The
+   shared preflight returns a `PreparedSubmission` holding the fixture bytes and
+   trusted toolchain information.
+2. A fresh `osgt-baselines-*` directory receives `Submission.hs` and generated
+   `CheckSubmission.hs`. The `ObjectCode` invocation accepts them with no
+   diagnostics and produces both modules' `.hi` and `.o` files;
+   `classifyCompilation` returns `ValidationResult ValidationAccepted []`. At
+   this point `submission` still has not run.
+3. The command keeps `Submission.hi` and `Submission.o`, deletes both source
+   files and both wrapper artifacts, copies trusted runner source as `Main.hs`,
+   compiles it to `Main.o`, and links `Main.o + Submission.o` into
+   `osgt-baseline-runner.exe`.
+4. The first plan value is `DevelopmentMatch Cooperate 1 (MatchId 1)`, so the
+   parent starts the executable with `cooperate 1`. With the fixed development
+   seed, `runMatch` samples depth 1. The submission returns `C`, the cooperate
+   baseline returns `C`, and the payoff is `(2, 2)`. The child writes
+   `OSGT_MATCH_V1 1 C C 2 2`; `parseChildResult` creates a `ChildMatchResult`
+   with those five values, and `normalizeMatch` creates a `MatchRecord` for
+   `Cooperate`, repetition 1, ID 1, depth 1, actions `C/C`, and payoffs `2/2`.
+5. The same executable is started afresh for the remaining 39 plan values. With
+   the current fixed seeds, the final summaries are:
+
+| Baseline | Completed joint actions | Submission payoff | Baseline payoff |
+| --- | --- | --- | --- |
+| `cooperate` | `CC = 10` | total 20, mean 2 | total 20, mean 2 |
+| `defect` | `CD = 10` | total 0, mean 0 | total 30, mean 3 |
+| `fair` | `CC = 10` | total 20, mean 2 | total 20, mean 2 |
+| `coin_toss` | `CC = 4`, `CD = 6` | total 8, mean 0.8 | total 26, mean 2.6 |
+
+All four summaries have ten submission cooperations and zero defections. `fair`
+also cooperates because its simulation either observes this bot's `C` or, at
+depth zero, uses its own cooperative fallback. The in-memory result is a
+`BaselineReport` with `BenchmarkOk`, four `BaselineSummary` values, empty
+diagnostics, no failure, and `Just` 40 raw records. JSON encoding adds
+`development-v2` and the fixed settings, and `benchmarkExitCode` returns 0.
+
+If the submission instead fails the object-code compile, the ordinary path runs
+the known-good `ObjectCode` probe. When that probe succeeds,
+`reportFromValidation "compile"` returns `compile_error`, the submitted GHC
+diagnostics, `results: []`, and `failure: {"phase":"compile"}`; it omits
+`matches` even though `--include-matches` was requested and exits 1. The trusted
+runner is never copied or built, and the bot never executes. A primary compile
+timeout stops at the same point with status `timeout` and without running the
+probe.

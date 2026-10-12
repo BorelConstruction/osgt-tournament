@@ -93,7 +93,7 @@ data Toolchain = Toolchain
   { toolchainCompiler :: FilePath
   , toolchainStorePackageDb :: FilePath
   , toolchainLocalPackageDb :: FilePath
-  , toolchainPublicUnitId :: String
+  , toolchainApiUnitId :: String
   , toolchainRunnerUnitId :: String
   , toolchainBaseUnitId :: String
   }
@@ -404,7 +404,7 @@ discoverToolchain projectRoot = do
       { toolchainCompiler = compilerPath
       , toolchainStorePackageDb = storePackageDb
       , toolchainLocalPackageDb = fst localPackage
-      , toolchainPublicUnitId = packageUnitId (snd localPackage)
+      , toolchainApiUnitId = packageUnitId (snd localPackage)
       , toolchainRunnerUnitId = runnerUnitId
       , toolchainBaseUnitId = packageBaseUnitId (snd localPackage)
       }
@@ -563,7 +563,7 @@ runCompiler
   -> Toolchain
   -> FilePath
   -> IO ProcessResult
-runCompiler compilerMode timeoutSeconds workingDirectory Toolchain {toolchainCompiler, toolchainStorePackageDb, toolchainLocalPackageDb, toolchainPublicUnitId, toolchainBaseUnitId} sourceFile = do
+runCompiler compilerMode timeoutSeconds workingDirectory Toolchain {toolchainCompiler, toolchainStorePackageDb, toolchainLocalPackageDb, toolchainApiUnitId, toolchainBaseUnitId} sourceFile = do
   environment <- sanitizedEnvironment
   runCapturedProcess
     timeoutSeconds
@@ -581,7 +581,7 @@ runCompiler compilerMode timeoutSeconds workingDirectory Toolchain {toolchainCom
       , "-package-id"
       , toolchainBaseUnitId
       , "-package-id"
-      , toolchainPublicUnitId
+      , toolchainApiUnitId
       , "-trust"
       , "base"
       , "-trust"
@@ -780,7 +780,7 @@ sanitizedEnvironment = do
   where
     isGhcOverride name =
       map toLower name
-        `elem` ["ghc_options", "ghc_environment", "ghc_package_path", "ghcrts"]
+        `elem` ["ghc_environment", "ghc_package_path", "ghcrts"]
 
 -- Find a required program on PATH and return a normalized absolute path suitable
 -- for argument-list process invocation.

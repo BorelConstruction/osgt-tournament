@@ -325,7 +325,7 @@ buildTrustedRunner temporaryDirectory toolchain = do
 -- | Expose the exact package units needed by trusted Main. These arguments
 -- include runner-internal and must never be used to compile submission source.
 trustedCompilerArguments :: Toolchain -> [String]
-trustedCompilerArguments Toolchain {toolchainStorePackageDb, toolchainLocalPackageDb, toolchainBaseUnitId, toolchainPublicUnitId, toolchainRunnerUnitId} =
+trustedCompilerArguments Toolchain {toolchainStorePackageDb, toolchainLocalPackageDb, toolchainBaseUnitId, toolchainApiUnitId, toolchainRunnerUnitId} =
   [ "-package-env=-"
   , "-clear-package-db"
   , "-global-package-db"
@@ -337,7 +337,7 @@ trustedCompilerArguments Toolchain {toolchainStorePackageDb, toolchainLocalPacka
   , "-package-id"
   , toolchainBaseUnitId
   , "-package-id"
-  , toolchainPublicUnitId
+  , toolchainApiUnitId
   , "-package-id"
   , toolchainRunnerUnitId
   ]
