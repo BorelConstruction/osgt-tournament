@@ -1,0 +1,285 @@
+digraph CompilationFilesystemMap {
+  graph [
+    rankdir=TB,
+    bgcolor="#FFFFFF",
+    pad=0.22,
+    nodesep=0.34,
+    ranksep=0.48,
+    splines=polyline,
+    outputorder=edgesfirst,
+    newrank=true,
+    compound=true,
+    fontname="Arial",
+    fontsize=19,
+    label="Filesystem map: persistent build files and per-submission workspaces",
+    labelloc=t,
+    labeljust=c
+  ];
+
+  node [
+    shape=box,
+    style="rounded,filled",
+    color="#52606D",
+    fillcolor="#F8FAFC",
+    fontcolor="#172033",
+    fontname="Arial",
+    fontsize=10,
+    margin="0.13,0.08",
+    penwidth=1.05
+  ];
+
+  edge [
+    color="#64748B",
+    fontcolor="#334155",
+    fontname="Arial",
+    fontsize=9,
+    arrowsize=0.72,
+    penwidth=1.0
+  ];
+
+  legend [
+    shape=plain,
+    label=<<TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0" CELLPADDING="5" COLOR="#CBD5E1">
+      <TR>
+        <TD BGCOLOR="#E7F0F7"><B>REPOSITORY / INSTALLATION</B></TD>
+        <TD BGCOLOR="#FFF4D6"><B>VALIDATOR-CREATED SOURCE</B></TD>
+        <TD BGCOLOR="#E7F3EA"><B>GHC / CABAL OUTPUT</B></TD>
+        <TD BGCOLOR="#F7E5E5"><B>DELETED AT TRUST BOUNDARY</B></TD>
+      </TR>
+      <TR><TD COLSPAN="4"><FONT POINT-SIZE="9"><FONT FACE="Consolas">.conf</FONT> = lookup record; <FONT FACE="Consolas">.hi</FONT> = compile-time interface; <FONT FACE="Consolas">.o</FONT> = one module's machine code; <FONT FACE="Consolas">.a</FONT> = library archive of code.</FONT></TD></TR>
+    </TABLE>>
+  ];
+
+  legend -> repo_tree [style=invis, weight=100];
+
+  subgraph cluster_persistent {
+    label="PERSISTENT: selected submission-relevant paths present before a command starts";
+    color="#9EB9CD";
+    fillcolor="#F4F8FB";
+    style="rounded,filled";
+    penwidth=1.2;
+    fontname="Arial";
+    fontsize=14;
+    fontcolor="#284E68";
+    margin=15;
+
+    repo_tree [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="5" COLOR="#7C99AF">
+        <TR><TD COLSPAN="3" BGCOLOR="#DCEAF7"><B><FONT FACE="Consolas">C:\Users\Vadim\Downloads\OSGT Tournament\</FONT></B></TD></TR>
+        <TR>
+          <TD BGCOLOR="#EEF3F7"><B>PATH AS IT APPEARS</B></TD>
+          <TD BGCOLOR="#EEF3F7"><B>CREATED BY</B></TD>
+          <TD BGCOLOR="#EEF3F7"><B>WHY IT EXISTS / LIKELY CONTENTS</B></TD>
+        </TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- osgt-tournament.cabal</FONT></TD><TD>repository authors</TD><TD ALIGN="LEFT">Cabal recipe: component names, source directories, dependencies, and build options.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- api/GameAPI.hs</FONT></TD><TD>repository authors</TD><TD ALIGN="LEFT">Public source a bot imports: <FONT FACE="Consolas">Action</FONT>, <FONT FACE="Consolas">Bot</FONT>, <FONT FACE="Consolas">StrategyM</FONT>, <FONT FACE="Consolas">bot</FONT>, <FONT FACE="Consolas">uniform</FONT>, and <FONT FACE="Consolas">simulate</FONT>.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- core\*.hs</FONT></TD><TD>repository authors</TD><TD ALIGN="LEFT">Private implementation: baselines, match execution, simulation, strategy, randomness, and seeds.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- validator\runner\Main.hs</FONT></TD><TD>repository authors</TD><TD ALIGN="LEFT">Repository-controlled child entry point. Imports <FONT FACE="Consolas">Submission</FONT> plus private runner modules; reads baseline/match argv and prints <FONT FACE="Consolas">OSGT_MATCH_V1 ...</FONT>.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- dist-newstyle\packagedb\ghc-9.10.3\</FONT></TD><TD>Cabal / ghc-pkg</TD><TD ALIGN="LEFT">Local package database. Text <FONT FACE="Consolas">.conf</FONT> files tell GHC where this checkout's interfaces and libraries live.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|   |-- osgt-tournament-0.1.0.0-inplace.conf</FONT></TD><TD>Cabal / ghc-pkg</TD><TD ALIGN="LEFT">Public unit ID, exposed <FONT FACE="Consolas">GameAPI</FONT>, dependency IDs, import dirs, library dirs, and archive name.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|   |-- osgt-tournament-0.1.0.0-inplace-<BR ALIGN="LEFT"/>|   |   runner-internal.conf</FONT></TD><TD>Cabal / ghc-pkg</TD><TD ALIGN="LEFT">Private runner unit ID, its exposed modules, exact dependencies, interface directory, and archive location.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|   `-- package.cache + package.cache.lock</FONT></TD><TD>Cabal / ghc-pkg</TD><TD ALIGN="LEFT">Package-database index and lock. The validator scans <FONT FACE="Consolas">.conf</FONT> text directly; GHC can use the cache.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- dist-newstyle\build\x86_64-windows\ghc-9.10.3\<BR ALIGN="LEFT"/>    osgt-tournament-0.1.0.0\</FONT></TD><TD>GHC / Cabal build</TD><TD ALIGN="LEFT">Root holding this package's compiled components for GHC 9.10.3.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">    |-- build/GameAPI.hi</FONT></TD><TD>GHC</TD><TD ALIGN="LEFT">Binary public interface: exported names/types and dependency references; read while compiling a submission.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">    |-- build/GameAPI.o<BR ALIGN="LEFT"/>    |-- build/libHS...-inplace.a</FONT></TD><TD>GHC / Cabal</TD><TD ALIGN="LEFT">Public module machine code and its linkable archive.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">    |-- l\runner-internal\build\runner-internal\<BR ALIGN="LEFT"/>    |   {Baselines,Match,Strategy,...}.hi</FONT></TD><TD>GHC</TD><TD ALIGN="LEFT">Private module interfaces; runner <FONT FACE="Consolas">Main.hs</FONT> reads these during its separate compile.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">    |-- l\runner-internal\build\runner-internal\<BR ALIGN="LEFT"/>    |   *.o + libHS...-runner-internal.a</FONT></TD><TD>GHC / Cabal</TD><TD ALIGN="LEFT">Private implementation machine code; the linker pulls the archive into the child executable.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">    |-- x\osgt\build\osgt\osgt-tmp\*.hi, *.o</FONT></TD><TD>GHC</TD><TD ALIGN="LEFT">The CLI component's own compile intermediates; submission commands do not copy or modify them.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">    `-- x\osgt\build\osgt\osgt.exe</FONT></TD><TD>GHC / Cabal</TD><TD ALIGN="LEFT">The CLI now running. Its own path anchors project-root and local-package-DB discovery.</TD></TR>
+      </TABLE>>
+    ];
+
+    global_tree [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="5" COLOR="#7C99AF">
+        <TR><TD COLSPAN="3" BGCOLOR="#DCEAF7"><B>GHC INSTALLATION</B></TD></TR>
+        <TR><TD BGCOLOR="#EEF3F7"><B>PATH</B></TD><TD BGCOLOR="#EEF3F7"><B>CREATED BY</B></TD><TD BGCOLOR="#EEF3F7"><B>CONTENTS / USE</B></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">C:\Users\Vadim\ghcup\bin\<BR ALIGN="LEFT"/>ghc-9.10.3.exe</FONT></TD><TD>GHCup install</TD><TD ALIGN="LEFT">Compiler executable selected by Cabal and invoked for every compile/link step.</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">C:\Users\Vadim\ghcup\ghc\9.10.3\lib\<BR ALIGN="LEFT"/>package.conf.d\*.conf</FONT></TD><TD>GHC install</TD><TD ALIGN="LEFT">Global registrations used here, including exact <FONT FACE="Consolas">base</FONT> and <FONT FACE="Consolas">bytestring</FONT> units.</TD></TR>
+      </TABLE>>
+    ];
+
+    store_tree [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="5" COLOR="#7C99AF">
+        <TR><TD COLSPAN="3" BGCOLOR="#DCEAF7"><B>CABAL STORE</B></TD></TR>
+        <TR><TD BGCOLOR="#EEF3F7"><B>PATH</B></TD><TD BGCOLOR="#EEF3F7"><B>CREATED BY</B></TD><TD BGCOLOR="#EEF3F7"><B>CONTENTS / USE</B></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">C:\Users\Vadim\cabal\store\<BR ALIGN="LEFT"/>ghc-9.10.3-b42a\package.db\*.conf</FONT></TD><TD>Cabal dependency builds</TD><TD ALIGN="LEFT">Reusable dependency registrations, including <FONT FACE="Consolas">crypton</FONT> and <FONT FACE="Consolas">ram</FONT>; each points to dependency <FONT FACE="Consolas">.hi</FONT>/<FONT FACE="Consolas">.a</FONT> files.</TD></TR>
+      </TABLE>>
+    ];
+
+    repo_tree -> global_tree [style=invis, weight=10];
+    global_tree -> store_tree [style=invis, weight=10];
+  }
+
+  submitted_file [
+    shape=plain,
+    label=<<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="6" COLOR="#6E5D88">
+      <TR><TD COLSPAN="3" BGCOLOR="#E9E4F3"><B>INPUT FILE: NOT COMPILED IN PLACE</B></TD></TR>
+      <TR><TD><FONT FACE="Consolas">C:\wherever\AlwaysCooperate.hs</FONT></TD><TD>submitter</TD><TD ALIGN="LEFT"><FONT FACE="Consolas">module Submission; submission :: Bot</FONT> plus bot logic.<BR ALIGN="LEFT"/><FONT FACE="Consolas">prepareSubmission</FONT> reads its bytes; each command copies them under the fixed name <FONT FACE="Consolas">Submission.hs</FONT>.</TD></TR>
+    </TABLE>>
+  ];
+
+  persistent_lookup [
+    fillcolor="#E7F0F7",
+    color="#557C99",
+    label=<<B>GHC reads the persistent package world</B><BR/><FONT POINT-SIZE="9"><FONT FACE="Consolas">.conf</FONT> selects exact units and locates files;</FONT><BR/><FONT POINT-SIZE="9"><FONT FACE="Consolas">.hi</FONT> is read while compiling; <FONT FACE="Consolas">.o/.a</FONT> supplies code while linking.</FONT>>
+  ];
+
+  store_tree -> persistent_lookup [label="persistent roots supply registrations + artifacts", ltail=cluster_persistent];
+  persistent_lookup -> submitted_file [style=invis, weight=40];
+
+  prepared_inputs [
+    fillcolor="#DDEFE3",
+    color="#3D7650",
+    label=<<B>PreparedSubmission: the in-memory handoff</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">preparedSourceBytes + preparedProjectRoot + Toolchain</FONT><BR/><FONT POINT-SIZE="9">No new persistent file: either command uses these values to create its own temp root.</FONT>>
+  ];
+
+  persistent_lookup -> prepared_inputs [label="Toolchain paths + unit IDs"];
+  submitted_file -> prepared_inputs [label="prepareSubmission reads bytes"];
+
+  failure_probe [
+    shape=plain,
+    label=<<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="5" COLOR="#B9802A">
+      <TR><TD COLSPAN="3" BGCOLOR="#FFF4D6"><B>CONDITIONAL SUBTREE: only after a nonzero submission compile</B></TD></TR>
+      <TR><TD BGCOLOR="#FFF9EC"><B>PATH INSIDE EITHER TEMP ROOT</B></TD><TD BGCOLOR="#FFF9EC"><B>CREATED BY</B></TD><TD BGCOLOR="#FFF9EC"><B>WHY / CONTENTS</B></TD></TR>
+      <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">trusted-probe\Submission.hs</FONT></TD><TD><FONT FACE="Consolas">classifyCompilation</FONT></TD><TD ALIGN="LEFT">Generated known-good always-cooperate bot; tests whether GHC/package setup is broken.</TD></TR>
+      <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">trusted-probe\CheckSubmission.hs</FONT></TD><TD><FONT FACE="Consolas">classifyCompilation</FONT></TD><TD ALIGN="LEFT">Same generated type-assertion wrapper used for the submitted source.</TD></TR>
+      <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">trusted-probe\*.hi, *.o</FONT></TD><TD>GHC, ObjectCode probe only</TD><TD ALIGN="LEFT">Possible disposable probe outputs. TypecheckOnly writes none; a primary timeout creates no probe at all.</TD></TR>
+      <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">other partial *.hi, *.o</FONT></TD><TD>GHC before failure/timeout</TD><TD ALIGN="LEFT">A failed primary compile may leave partial outputs; they are ignored and deleted.</TD></TR>
+      <TR><TD COLSPAN="3" BGCOLOR="#F2F4F7">Probe and partial files never feed the runner; cleanup deletes them with their parent temp directory.</TD></TR>
+    </TABLE>>
+  ];
+
+  subgraph cluster_temporary {
+    label="TEMPORARY: choose one command path below; the panels are alternatives";
+    color="#A8BDD0";
+    fillcolor="#FCFDFE";
+    style="rounded,filled";
+    penwidth=1.2;
+    fontname="Arial";
+    fontsize=14;
+    fontcolor="#284E68";
+    margin=15;
+
+    subgraph cluster_validate {
+      label="validate path";
+      color="#7A6B96";
+      fillcolor="#FCFAFF";
+      style="rounded,filled";
+      penwidth=1.2;
+      fontsize=13;
+      margin=12;
+
+      validate_tree [
+        shape=plain,
+        label=<<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="5" COLOR="#7A6B96">
+          <TR><TD COLSPAN="3" BGCOLOR="#E9E4F3"><B>AFTER SETUP, AND STILL AFTER SUCCESSFUL TYPECHECK</B><BR/><FONT FACE="Consolas">C:\Users\Vadim\AppData\Local\Temp\<BR/>osgt-submission-&lt;random&gt;\</FONT></TD></TR>
+          <TR><TD BGCOLOR="#F4F0F8"><B>FILE</B></TD><TD BGCOLOR="#F4F0F8"><B>CREATED BY</B></TD><TD BGCOLOR="#F4F0F8"><B>WHY / LIKELY CONTENTS</B></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hs</FONT></TD><TD><FONT FACE="Consolas">validateSubmission</FONT><BR/>copies exact input bytes</TD><TD ALIGN="LEFT">The submitted <FONT FACE="Consolas">module Submission</FONT>; GHC reads it through the wrapper import.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- CheckSubmission.hs</FONT></TD><TD><FONT FACE="Consolas">validateSubmission</FONT><BR/>generates it</TD><TD ALIGN="LEFT"><FONT FACE="Consolas">import GameAPI (Bot)</FONT>; <FONT FACE="Consolas">import qualified Submission</FONT>;<BR ALIGN="LEFT"/><FONT FACE="Consolas">checkedBot :: Bot; checkedBot = Submission.submission</FONT>.</TD></TR>
+          <TR><TD COLSPAN="3" BGCOLOR="#E7F3EA"><B>No <FONT FACE="Consolas">.hi</FONT> or <FONT FACE="Consolas">.o</FONT> appears:</B> <FONT FACE="Consolas">TypecheckOnly</FONT> uses <FONT FACE="Consolas">-fno-code -fno-write-interface</FONT>.</TD></TR>
+          <TR><TD COLSPAN="3" BGCOLOR="#FFF4D6"><FONT POINT-SIZE="9">On nonzero exit, the shared <FONT FACE="Consolas">trusted-probe\</FONT> subtree shown above may also appear.</FONT></TD></TR>
+        </TABLE>>
+      ];
+
+      validate_cleanup [
+        fillcolor="#F2F4F7",
+        color="#667085",
+        label=<<B>RETURN RESULT; DIRECTORY DISAPPEARS</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">withSystemTempDirectory</FONT><BR/><FONT POINT-SIZE="9">deletes the root on normal return and exceptions.</FONT>>
+      ];
+
+      validate_tree -> validate_cleanup [label="after classification"];
+    }
+
+    subgraph cluster_baselines {
+      label="baselines path: alternative command, successful filesystem snapshots";
+      color="#36698C";
+      fillcolor="#FAFCFE";
+      style="rounded,filled";
+      penwidth=1.2;
+      fontsize=13;
+      margin=12;
+
+      baseline_setup [
+        shape=plain,
+        label=<<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="5" COLOR="#557C99">
+          <TR><TD COLSPAN="3" BGCOLOR="#DCEAF7"><B>1. AFTER SETUP</B><BR/><FONT FACE="Consolas">C:\Users\Vadim\AppData\Local\Temp\<BR/>osgt-baselines-&lt;random&gt;\</FONT></TD></TR>
+          <TR><TD BGCOLOR="#EEF3F7"><B>FILE</B></TD><TD BGCOLOR="#EEF3F7"><B>CREATED BY</B></TD><TD BGCOLOR="#EEF3F7"><B>WHY / CONTENTS</B></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hs</FONT></TD><TD><FONT FACE="Consolas">compileAndRun</FONT><BR/>copies bytes</TD><TD ALIGN="LEFT">Same submitted module, now under GHC's expected module filename.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- CheckSubmission.hs</FONT></TD><TD><FONT FACE="Consolas">compileAndRun</FONT><BR/>generates it</TD><TD ALIGN="LEFT">Same <FONT FACE="Consolas">Bot</FONT>-type assertion wrapper as validation.</TD></TR>
+        </TABLE>>
+      ];
+
+      baseline_objects [
+        shape=plain,
+        label=<<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="5" COLOR="#557C99">
+          <TR><TD COLSPAN="3" BGCOLOR="#FFF4D6"><B>2. AFTER <FONT FACE="Consolas">runCompiler ObjectCode</FONT></B></TD></TR>
+          <TR><TD BGCOLOR="#FFF9EC"><B>FILES NOW PRESENT</B></TD><TD BGCOLOR="#FFF9EC"><B>CREATED BY</B></TD><TD BGCOLOR="#FFF9EC"><B>WHY / LIKELY CONTENTS</B></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hs</FONT></TD><TD>retained input</TD><TD ALIGN="LEFT">Untrusted source; about to be deleted before the private runner is exposed.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hi</FONT></TD><TD>GHC</TD><TD ALIGN="LEFT">Binary module interface: exports/types/ABI and dependency references; runner <FONT FACE="Consolas">Main.hs</FONT> later reads it.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.o</FONT></TD><TD>GHC</TD><TD ALIGN="LEFT">Submission machine code; the final link consumes it.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- CheckSubmission.hs</FONT></TD><TD>retained generated input</TD><TD ALIGN="LEFT">Type-assertion source; its job is now complete.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- CheckSubmission.hi</FONT></TD><TD>GHC</TD><TD ALIGN="LEFT">Wrapper interface; disposable and never used by runner <FONT FACE="Consolas">Main</FONT>.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- CheckSubmission.o</FONT></TD><TD>GHC</TD><TD ALIGN="LEFT">Wrapper machine code; disposable and never linked.</TD></TR>
+          <TR><TD COLSPAN="3" BGCOLOR="#FFF4D6"><FONT POINT-SIZE="9">On nonzero exit, classification stops this success path and may create the shared <FONT FACE="Consolas">trusted-probe\</FONT> subtree above.</FONT></TD></TR>
+        </TABLE>>
+      ];
+
+      baseline_boundary [
+        shape=plain,
+        label=<<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="5" COLOR="#A84949">
+          <TR><TD COLSPAN="3" BGCOLOR="#F7E5E5"><B>3. TRUST BOUNDARY: DELETE SOURCE, THEN COPY REPOSITORY MAIN</B></TD></TR>
+          <TR><TD BGCOLOR="#FAEEEE"><B>FILES NOW PRESENT</B></TD><TD BGCOLOR="#FAEEEE"><B>ACTION / CREATOR</B></TD><TD BGCOLOR="#FAEEEE"><B>WHY / CONTENTS</B></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hi</FONT></TD><TD>kept after <FONT FACE="Consolas">requireObjectFile</FONT></TD><TD ALIGN="LEFT">Only the checked interface crosses into runner compilation.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.o</FONT></TD><TD>kept after <FONT FACE="Consolas">requireObjectFile</FONT></TD><TD ALIGN="LEFT">Only the already-compiled submission code crosses into linking.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- Main.hs</FONT></TD><TD><FONT FACE="Consolas">compileAndRun</FONT><BR/>copies repository file</TD><TD ALIGN="LEFT">Runner harness: imports private runner modules and <FONT FACE="Consolas">Submission</FONT>; runs one requested match.</TD></TR>
+          <TR><TD COLSPAN="3" BGCOLOR="#F7E5E5"><FONT COLOR="#8C3434"><B>Deleted first:</B> <FONT FACE="Consolas">Submission.hs</FONT>, <FONT FACE="Consolas">CheckSubmission.hs</FONT>, <FONT FACE="Consolas">CheckSubmission.hi</FONT>, and <FONT FACE="Consolas">CheckSubmission.o</FONT>.</FONT></TD></TR>
+        </TABLE>>
+      ];
+
+      baseline_compiled [
+        shape=plain,
+        label=<<TABLE BORDER="1" CELLBORDER="1" CELLSPACING="0" CELLPADDING="5" COLOR="#3D7650">
+          <TR><TD COLSPAN="3" BGCOLOR="#E7F3EA"><B>4. AFTER RUNNER COMPILE AND LINK</B></TD></TR>
+          <TR><TD BGCOLOR="#F2F8F4"><B>FINAL RUNNABLE TREE</B></TD><TD BGCOLOR="#F2F8F4"><B>CREATED BY</B></TD><TD BGCOLOR="#F2F8F4"><B>WHY / LIKELY CONTENTS</B></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hi</FONT></TD><TD>retained GHC output</TD><TD ALIGN="LEFT">Read when compiling <FONT FACE="Consolas">Main.hs</FONT>.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.o</FONT></TD><TD>retained GHC output</TD><TD ALIGN="LEFT">Linked into the executable.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Main.hs</FONT></TD><TD>retained repository copy</TD><TD ALIGN="LEFT">Repository-controlled child-process source.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Main.hi</FONT></TD><TD><FONT FACE="Consolas">buildRunner</FONT> / GHC</TD><TD ALIGN="LEFT">Normal binary interface emitted while compiling runner <FONT FACE="Consolas">Main</FONT>.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Main.o</FONT></TD><TD><FONT FACE="Consolas">buildRunner</FONT> / GHC</TD><TD ALIGN="LEFT">Runner harness machine code; linker input.</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- osgt-baseline-runner.exe</FONT></TD><TD><FONT FACE="Consolas">buildRunner</FONT> / GHC linker</TD><TD ALIGN="LEFT">Linked <FONT FACE="Consolas">Main.o + Submission.o</FONT> plus registered libraries. Run once per match with <FONT FACE="Consolas">[baselineName, matchId]</FONT>.</TD></TR>
+          <TR><TD COLSPAN="3" BGCOLOR="#E7F3EA"><B>No match/report file is added:</B> child stdout is captured in memory and the final JSON is written to the CLI's stdout.</TD></TR>
+        </TABLE>>
+      ];
+
+      baseline_cleanup [
+        fillcolor="#F2F4F7",
+        color="#667085",
+        label=<<B>REPORT OR FIRST FAILURE; DIRECTORY DISAPPEARS</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">withSystemTempDirectory</FONT><BR/><FONT POINT-SIZE="9">deletes sources, interfaces, objects, executable, and any probe subtree.</FONT>>
+      ];
+
+      baseline_setup -> baseline_objects [label="GHC --make, ObjectCode"];
+      baseline_objects -> baseline_boundary [label="verify .hi/.o; remove untrusted source"];
+      baseline_boundary -> baseline_compiled [label="compile Main; link executable"];
+      baseline_compiled -> baseline_cleanup [label="after matches"];
+    }
+
+    validate_cleanup -> baseline_setup [style=invis, weight=100];
+  }
+
+  prepared_inputs -> validate_tree [label="validate: create temp root", lhead=cluster_validate];
+  prepared_inputs -> baseline_setup [headlabel="baselines: separate temp root", labeldistance=2.2, labelangle=18, lhead=cluster_baselines, color="#36698C", fontcolor="#284E68", constraint=false];
+  prepared_inputs -> failure_probe [style=invis, weight=50];
+  failure_probe -> validate_tree [style=invis, weight=30];
+
+  final_note [
+    shape=plain,
+    label=<<TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0" CELLPADDING="6" COLOR="#CBD5E1">
+      <TR><TD BGCOLOR="#F8FAFC"><B>Names containing <FONT FACE="Consolas">&lt;random&gt;</FONT> vary. Preflight rejection creates no temp root. Otherwise the persistent roots survive, while each temp root and everything under it is deleted on return or exception.</B></TD></TR>
+    </TABLE>>
+  ];
+
+  baseline_cleanup -> final_note [style=invis, weight=6];
+}

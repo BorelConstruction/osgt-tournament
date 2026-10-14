@@ -110,7 +110,7 @@ run-tournament <strategy-directory> <tournament-config>
 ```
 
 The public match settings contain a `MatchId` and the simulation-depth stop
-probability. We pass the two secret tournament seeds to the trusted runner
+probability. We pass the two secret tournament seeds to the match runner
 separately. Section 17 explains how the runner uses the seeds and ID to create
 the depth, bot A, and bot B random values. Commands should return structured
 output, preferably JSON, without putting secret seeds in normal results.
@@ -322,7 +322,7 @@ measures generalization.
 
 Every `baselines` call runs all registered development bots. The model cannot
 select a subset or change the suite's repetitions, random inputs, depth policy,
-or timeouts. Baselines are trusted compiled code in a registry. Additions are
+or timeouts. Baselines are repository-provided compiled code in a registry. Additions are
 made by adding a bot and appending its registry entry, which preserves all
 existing names and match-ID assignments. The LLM receives behavioral results
 and documented semantics, not baseline source code or access to baseline
@@ -532,7 +532,7 @@ begins, `--include-matches` adds a top-level `matches` array; each completed
 record contains `baseline`, `repetition`, `match_id`,
 `sampled_simulation_depth`, `submission_action`, `baseline_action`,
 `submission_payoff`, and `baseline_payoff`. Failures during preflight,
-submission compilation, or trusted-runner construction omit the field even
+submission compilation, or runner construction omit the field even
 when the option was supplied. This option is for researcher debugging and
 archival use. Simulation-call counts and runtime telemetry are not part of this
 milestone.
@@ -977,7 +977,7 @@ Its adopted contract is:
   is unrestricted. The checker copies its bytes unchanged into a new temporary
   directory as `Submission.hs`, and does not load neighboring files or build
   configuration.
-- The file declares `Submission` and exports `submission`. A trusted wrapper
+- The file declares `Submission` and exports `submission`. A generated wrapper
   assigns `Submission.submission` to `GameAPI.Bot`, so GHC—not source-text
   matching—checks the name, export, and type. An explicit signature is not
   required, and the value is not evaluated.
@@ -1002,7 +1002,7 @@ Its adopted contract is:
   it, avoiding pipe deadlock. The submitted compile runs in a Windows process
   job; a timeout terminates the compiler tree and removes the temporary files.
 - A normal submitted compilation failure is classified with an independent
-  compile of a small trusted bot under the same settings. If that probe passes,
+  compile of a small known-good bot under the same settings. If that probe passes,
   the source is `rejected`; if the probe fails, the checker reports `error`
   because the API/toolchain environment is broken. A submitted compile timeout
   is reported immediately as `timeout`.
@@ -1038,7 +1038,7 @@ It always emits one JSON object and always runs the complete
 `development-v2` registry described in Section 9. There is no `--json` flag,
 human-output mode, baseline selector, or option for changing repetitions,
 randomness, depth, or limits. The fixed submission-compilation timeout is 30
-seconds, as is the timeout for each trusted compiler or linker invocation. Each
+seconds, as is the timeout for each runner compiler or linker invocation. Each
 match has a fixed 5-second wall-clock timeout.
 
 The validation and baseline-build paths share one source-preparation preflight:
@@ -1047,16 +1047,16 @@ toolchain discovery, and restricted package setup cannot drift between the two
 commands. `validate` then uses `-fno-code`. `baselines` instead performs one
 machine-code compilation under the same Haskell 2010, Safe Haskell, package
 trust, diagnostic, and exposed-package restrictions. Machine-code compilation
-includes parsing, import checking, type checking, and the trusted
+includes parsing, import checking, type checking, and the generated wrapper's
 `Submission.submission :: GameAPI.Bot` check, so `baselines` does not invoke a
 separate validation compilation or depend on state from an earlier `validate`
 call. In this sense, the validation checks are a strict subset of the baseline
 build.
 
 After the submission object and interface have been produced, the command
-removes the copied `Submission.hs` and the trusted type-check wrapper. Only then
-does it copy the trusted-runner source from the project root located relative
-to the executable into the temporary directory and expose the private runner
+removes the copied `Submission.hs` and the generated type-check wrapper. Only then
+does it copy the repository-controlled runner source from the project root
+located relative to the executable into the temporary directory and expose the private runner
 package while compiling it. Neither the caller's working directory nor the
 submission path can select that source. GHC therefore cannot recompile the
 submission with the runner's broader package access; it can only link the

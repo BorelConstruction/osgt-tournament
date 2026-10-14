@@ -1,0 +1,199 @@
+digraph HaskellBuildWorld {
+  graph [
+    rankdir=TB,
+    bgcolor="#FFFFFF",
+    pad=0.28,
+    nodesep=0.42,
+    ranksep=0.62,
+    splines=polyline,
+    outputorder=edgesfirst,
+    fontname="Arial",
+    fontsize=20,
+    label="Current Cabal build world (GHC 9.10.3)",
+    labelloc=t,
+    labeljust=c
+  ];
+
+  node [
+    shape=box,
+    style="rounded,filled",
+    color="#4B5563",
+    fillcolor="#F8FAFC",
+    fontcolor="#172033",
+    fontname="Arial",
+    fontsize=11,
+    margin="0.15,0.10",
+    penwidth=1.1
+  ];
+
+  edge [
+    color="#64748B",
+    fontcolor="#334155",
+    fontname="Arial",
+    fontsize=9,
+    arrowsize=0.75,
+    penwidth=1.05
+  ];
+
+  subgraph cluster_source {
+    label="Source checkout: one package, two relevant library components";
+    color="#AFC9DE";
+    fillcolor="#F5FAFE";
+    style="rounded,filled";
+    penwidth=1.1;
+    fontname="Arial";
+    fontsize=13;
+    fontcolor="#254E6A";
+    margin=18;
+
+    manifest [
+      fillcolor="#DCEAF7",
+      color="#36698C",
+      label=<<B>PACKAGE / build recipe</B><BR/><FONT FACE="Consolas">osgt-tournament.cabal</FONT><BR/>name: <B>osgt-tournament</B><BR/>version: <B>0.1.0.0</B>>
+    ];
+
+    api_source [
+      shape=note,
+      fillcolor="#FFFFFF",
+      color="#6B879A",
+      label=<<B>Source tree</B><BR ALIGN="LEFT"/><FONT FACE="Consolas">api/GameAPI.hs</FONT>>
+    ];
+    runner_source [
+      shape=note,
+      fillcolor="#FFFFFF",
+      color="#6B879A",
+      label=<<B>Source tree</B><BR ALIGN="LEFT"/><FONT FACE="Consolas">core/</FONT><BR ALIGN="LEFT"/><FONT POINT-SIZE="9">Baselines.hs, BotRandomness.hs,<BR ALIGN="LEFT"/>DevelopmentSuite.hs, Game.hs, Match.hs,<BR ALIGN="LEFT"/>Randomness.hs, Simulation.hs, Strategy.hs,<BR ALIGN="LEFT"/>TournamentSeeds.hs, UniformSampling.hs</FONT>>
+    ];
+
+    api_component [
+      fillcolor="#DDEFE3",
+      color="#3D7650",
+      label=<<B>COMPONENT: public library</B><BR/><FONT FACE="Consolas">component-name: lib</FONT><BR/>exposes <FONT FACE="Consolas">GameAPI</FONT><BR/><FONT POINT-SIZE="9">build-depends: runner-internal</FONT>>
+    ];
+    runner_component [
+      fillcolor="#DDEFE3",
+      color="#3D7650",
+      label=<<B>COMPONENT: private sublibrary</B><BR/><FONT FACE="Consolas">component-name: lib:runner-internal</FONT><BR/>exposes runner implementation modules>
+    ];
+
+    { rank=same; api_source; runner_source; }
+    { rank=same; api_component; runner_component; }
+
+    manifest -> api_component [label="declares"];
+    manifest -> runner_component [label="declares"];
+    api_source -> api_component [label="compiled as"];
+    runner_source -> runner_component [label="compiled as"];
+    api_component -> runner_component [
+      label="component dependency",
+      style=dashed,
+      color="#3D7650",
+      fontcolor="#315F41",
+      constraint=false
+    ];
+  }
+
+  build_units [
+    shape=box,
+    style="rounded,filled",
+    fillcolor="#FFF8E8",
+    color="#9A6A16",
+    label=<<B>CABAL PLANS; GHC 9.10.3 BUILDS</B><BR/>Cabal turns each component into a separate <B>unit</B><BR/><FONT POINT-SIZE="9"><B>Unit ID</B> = the exact identity Cabal gives that built component;<BR/>GHC later receives it with <FONT FACE="Consolas">-package-id</FONT>. It is not a source identifier or a path.</FONT>>
+  ];
+
+  api_unit [
+    fillcolor="#FFF0CC",
+    color="#9A6A16",
+    label=<<B>Public API unit ID</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">osgt-tournament-0.1.0.0-inplace</FONT>>
+  ];
+  runner_unit [
+    fillcolor="#FFF0CC",
+    color="#9A6A16",
+    label=<<B>Runner unit ID</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">osgt-tournament-0.1.0.0-inplace-</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">runner-internal</FONT>>
+  ];
+
+  { rank=same; api_unit; runner_unit; }
+  api_component -> build_units [label="build input"];
+  runner_component -> build_units [label="build input"];
+  build_units -> api_unit [label="Cabal assigns unit ID"];
+  build_units -> runner_unit [label="Cabal assigns unit ID"];
+
+  subgraph cluster_local_db {
+    label="LOCAL PACKAGE DATABASE  |  dist-newstyle/packagedb/ghc-9.10.3/  |  relevant registrations shown";
+    color="#B9AED1";
+    fillcolor="#FAF8FD";
+    style="rounded,filled";
+    penwidth=1.1;
+    fontname="Arial";
+    fontsize=13;
+    fontcolor="#584775";
+    margin=18;
+
+    api_registration [
+      fillcolor="#E9E4F3",
+      color="#6E5D88",
+      label=<<B>REGISTRATION / lookup record</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">osgt-tournament-0.1.0.0-inplace.conf</FONT><BR ALIGN="LEFT"/><FONT POINT-SIZE="9">id: osgt-tournament-0.1.0.0-inplace<BR ALIGN="LEFT"/>exposed: True; exposed-modules: GameAPI<BR ALIGN="LEFT"/>depends: base-4.20.2.0-39f9<BR ALIGN="LEFT"/>  osgt-tournament-0.1.0.0-inplace-runner-internal</FONT>>
+    ];
+    runner_registration [
+      fillcolor="#E9E4F3",
+      color="#6E5D88",
+      label=<<B>REGISTRATION / lookup record</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">osgt-tournament-0.1.0.0-inplace-</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="9">runner-internal.conf</FONT><BR ALIGN="LEFT"/><FONT POINT-SIZE="9">package-name: osgt-tournament<BR ALIGN="LEFT"/>lib-name: runner-internal<BR ALIGN="LEFT"/>id: osgt-tournament-0.1.0.0-inplace-runner-internal<BR ALIGN="LEFT"/>depends: base, bytestring, crypton, ram unit IDs</FONT>>
+    ];
+
+    { rank=same; api_registration; runner_registration; }
+  }
+
+  api_unit -> api_registration [label="Cabal writes ID into .conf"];
+  runner_unit -> runner_registration [label="Cabal writes ID into .conf"];
+
+  api_artifacts [
+    fillcolor="#E2EDF2",
+    color="#467080",
+    label=<<B>PUBLIC API ARTIFACT DIRECTORY</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">dist-newstyle/build/x86_64-windows/ghc-9.10.3/</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="9">osgt-tournament-0.1.0.0/build/</FONT><BR ALIGN="LEFT"/><FONT POINT-SIZE="9"><B>GameAPI.hi</B> - interface GHC reads to resolve imports and types<BR ALIGN="LEFT"/><B>libHSosgt-tournament-0.1.0.0-inplace.a</B> - code used when linking</FONT>>
+  ];
+  runner_artifacts [
+    fillcolor="#E2EDF2",
+    color="#467080",
+    label=<<B>RUNNER ARTIFACT DIRECTORY</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">dist-newstyle/build/x86_64-windows/ghc-9.10.3/</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="9">osgt-tournament-0.1.0.0/l/runner-internal/build/runner-internal/</FONT><BR ALIGN="LEFT"/><FONT POINT-SIZE="9"><B>Baselines.hi ... UniformSampling.hi</B> - 10 module interfaces<BR ALIGN="LEFT"/><B>libHSosgt-tournament-0.1.0.0-inplace-runner-internal.a</B> - code used when linking</FONT>>
+  ];
+
+  { rank=same; api_artifacts; runner_artifacts; }
+  api_registration -> api_artifacts [label="metadata points to these files"];
+  runner_registration -> runner_artifacts [label="metadata points to these files"];
+
+  subgraph cluster_dependency_dbs {
+    label="Dependency registrations named by the local depends fields";
+    color="#D3C6B2";
+    fillcolor="#FCFAF6";
+    style="rounded,filled";
+    penwidth=1.1;
+    fontname="Arial";
+    fontsize=13;
+    fontcolor="#695941";
+    margin=18;
+
+    global_db [
+      fillcolor="#F3EBDD",
+      color="#8A7353",
+      label=<<B>GHC GLOBAL PACKAGE DATABASE</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">C:/Users/Vadim/ghcup/ghc/9.10.3/lib/package.conf.d</FONT><BR/><FONT POINT-SIZE="9">built-in registrations used here: base, bytestring</FONT>>
+    ];
+    store_db [
+      fillcolor="#F3EBDD",
+      color="#8A7353",
+      label=<<B>CABAL STORE PACKAGE DATABASE</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">C:/Users/Vadim/cabal/store/ghc-9.10.3-b42a/package.db</FONT><BR/><FONT POINT-SIZE="9">44 registrations; dependencies used here: crypton, ram</FONT>>
+    ];
+
+    { rank=same; global_db; store_db; }
+  }
+
+  api_artifacts -> global_db [style=invis, weight=10];
+  runner_artifacts -> store_db [style=invis, weight=10];
+  meaning [
+    shape=plain,
+    label=<<TABLE BORDER="0" CELLBORDER="1" CELLSPACING="0" CELLPADDING="7" COLOR="#CBD5E1">
+      <TR><TD BGCOLOR="#F8FAFC"><B>How GHC resolves a unit ID</B></TD></TR>
+      <TR><TD ALIGN="LEFT">Search enabled package databases -&gt; read matching <FONT FACE="Consolas">.conf</FONT> -&gt;<BR ALIGN="LEFT"/>load <FONT FACE="Consolas">.hi</FONT> interfaces while compiling; load the named <FONT FACE="Consolas">.a</FONT> archive while linking.</TD></TR>
+    </TABLE>>
+  ];
+  global_db -> meaning [style=invis, weight=5];
+  store_db -> meaning [style=invis, weight=5];
+}

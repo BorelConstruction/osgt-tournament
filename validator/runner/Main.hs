@@ -39,19 +39,19 @@ main = do
           Submission.submission
           (baselineBot baseline)
       putStrLn (renderResult result)
-    _ -> ioError (userError "invalid trusted runner arguments")
+    _ -> ioError (userError "invalid runner arguments")
 
 requireBaseline :: String -> IO Baseline
 requireBaseline label =
   case find ((== label) . baselineNameText . baselineName) baselines of
     Just baseline -> pure baseline
-    Nothing -> ioError (userError "unknown trusted baseline")
+    Nothing -> ioError (userError "unknown baseline")
 
 requireMatchId :: String -> IO Word64
 requireMatchId encoded =
   case readMaybe encoded of
     Just identifier -> pure identifier
-    Nothing -> ioError (userError "invalid trusted match ID")
+    Nothing -> ioError (userError "invalid match ID")
 
 renderResult :: MatchResult -> String
 renderResult result =

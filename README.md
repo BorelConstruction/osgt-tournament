@@ -53,7 +53,7 @@ exactly one object to standard output:
 source rejection with code 1, and checker errors or timeouts with code 2.
 Warnings are returned as diagnostics but do not cause rejection.
 
-The checker compiles a trusted wrapper with
+The checker compiles a generated wrapper with
 GHC's `-fno-code` mode and never evaluates `submission`. Neighboring modules
 and submitted Cabal configuration are not loaded. Only `base` and the public
 `GameAPI` package are exposed; private runner modules and hidden constructors
@@ -164,8 +164,8 @@ other failures with code 2.
 `validate`, then compiles the submission once to machine code under the same
 language, package, and Safe Haskell restrictions. That compilation already
 performs the type check, so the command does not first run a separate
-`-fno-code` validation. Before compiling the trusted runner with access to the
-private runner package, it removes the copied submission source and trusted
+`-fno-code` validation. Before compiling the runner with access to the
+private runner package, it removes the copied submission source and generated
 type-check wrapper; GHC can then only link the submission's existing interface
 and object files. Each match runs the resulting executable in a new child
 process.
@@ -210,7 +210,7 @@ turn an arbitrary `IO` action into `StrategyM`.
 
 ## Run one match
 
-Trusted code runs a match with:
+The runner runs a match with:
 
 ```haskell
 runMatch

@@ -14,7 +14,7 @@ import UniformSampling (sampleUniformWith)
 
 -- | Keeps track of the random values used by one bot run. Submitted code
 -- cannot inspect this value. It has no 'Eq' or 'Show' instance, which helps
--- prevent trusted code from comparing it or writing it to a log by mistake.
+-- prevent repository code from comparing it or writing it to a log by mistake.
 newtype BotGenerator = BotGenerator ChaCha.State
 
 seedBotGenerator :: BotSeed -> BotGenerator

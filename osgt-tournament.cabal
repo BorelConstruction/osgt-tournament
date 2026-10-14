@@ -13,7 +13,7 @@ data-files:
     test/submission-validation/fixtures/*.hs
 
 extra-source-files:
-    validator/trusted-runner/Main.hs
+    validator/runner/Main.hs
 
 source-repository head
   type:             git
@@ -24,7 +24,7 @@ common common-settings
   ghc-options:      -Wall
   build-depends:    base >=4.13 && <5
 
--- Named sublibraries are private by default. Only trusted components in this
+-- Named sublibraries are private by default. Only repository components in this
 -- package depend on this one; external strategy packages use the public library.
 library runner-internal
   import:           common-settings

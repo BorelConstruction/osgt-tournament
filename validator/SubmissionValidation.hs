@@ -444,7 +444,7 @@ readPublicDescriptions packageDb = do
         ]
   mapMaybe id <$> mapM readPublicDescription configurationFiles
 
--- | Find the trusted runner sublibrary in the same package database as the
+-- | Find the private runner sublibrary in the same package database as the
 -- public API. Submitted modules are never compiled with this unit exposed.
 findRunnerInternalPackage :: FilePath -> IO String
 findRunnerInternalPackage packageDb = do
@@ -623,7 +623,7 @@ compilerModeArguments ObjectCode = ["-fobject-code", "-no-link"]
 
 -- | GHC 9.10 moved base's implementation into ghc-internal. Trust that
 -- dependency for Safe Haskell, then hide it again because -trust also exposes
--- a package. The order prevents submissions from importing GHC.Internal.*.
+-- a package. (prevents submissions from importing GHC.Internal.*.)
 ghcInternalPackageArguments :: [String]
 ghcInternalPackageArguments
   | compilerVersion >= makeVersion [9, 10] =
@@ -710,8 +710,8 @@ captureHandle handle = go [] 0 False
                 wasTruncated || BS.length keptChunk < BS.length chunk
           go nextChunks nextKeptBytes nextWasTruncated
 
--- | Return stdout from a required setup command, or abort validation with its
--- bounded diagnostics when the command fails or times out.
+-- | Return the command's stdout on success.
+-- Otherwise, stop validation and report why the command failed.
 requireSuccessfulEnvironmentCommand :: String -> ProcessResult -> IO ByteString
 requireSuccessfulEnvironmentCommand label result =
   case result of
@@ -804,6 +804,8 @@ findBuildCompiler = do
 -- GHC 9.0 and newer expose the complete patch-level compiler version. Older
 -- supported base releases expose only the major/minor API version; their
 -- package-database lookup and trusted probe still reject an incompatible GHC.
+-- In human terms: for new ones we can get e.g. 9.0.2 but for old ones we can
+-- only get 9.0.
 checkerCompilerVersion :: Version
 #if MIN_VERSION_base(4,15,0)
 checkerCompilerVersion = fullCompilerVersion

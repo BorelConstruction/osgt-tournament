@@ -60,7 +60,7 @@ digraph ReportConstruction {
       color="#9b7a2f"
     ];
     run_match [
-      label="trusted runner: runMatch\nproduces MatchResult\ndepth + A/B actions/payoffs",
+      label="runner: runMatch\nproduces MatchResult\ndepth + A/B actions/payoffs",
       style="rounded,filled",
       fillcolor="#fff5d9",
       color="#9b7a2f"

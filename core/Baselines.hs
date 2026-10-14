@@ -22,7 +22,7 @@ data BaselineName
   | CoinToss
   deriving (Eq, Ord, Show, Enum, Bounded)
 
--- | A named trusted bot available to the baseline runner.
+-- | A named repository-provided bot available to the baseline runner.
 data Baseline = Baseline
   { baselineName :: !BaselineName
   , baselineBot :: Bot

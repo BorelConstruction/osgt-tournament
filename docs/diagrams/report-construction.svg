@@ -256,7 +256,7 @@
 <g id="node4" class="node">
 <title>run_match</title>
 <path fill="#fff5d9" stroke="#9b7a2f" stroke-width="1.1" d="M805.86,-787.18C805.86,-787.18 682.14,-787.18 682.14,-787.18 676.14,-787.18 670.14,-781.18 670.14,-775.18 670.14,-775.18 670.14,-750.22 670.14,-750.22 670.14,-744.22 676.14,-738.22 682.14,-738.22 682.14,-738.22 805.86,-738.22 805.86,-738.22 811.86,-738.22 817.86,-744.22 817.86,-750.22 817.86,-750.22 817.86,-775.18 817.86,-775.18 817.86,-781.18 811.86,-787.18 805.86,-787.18"/>
-<text xml:space="preserve" text-anchor="middle" x="744" y="-770.73" font-family="Arial" font-size="10.50" fill="#172333">trusted runner: runMatch</text>
+<text xml:space="preserve" text-anchor="middle" x="744" y="-770.73" font-family="Arial" font-size="10.50" fill="#172333">runner: runMatch</text>
 <text xml:space="preserve" text-anchor="middle" x="744" y="-758.73" font-family="Arial" font-size="10.50" fill="#172333">produces MatchResult</text>
 <text xml:space="preserve" text-anchor="middle" x="744" y="-746.73" font-family="Arial" font-size="10.50" fill="#172333">depth + A/B actions/payoffs</text>
 </g>

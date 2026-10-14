@@ -1,0 +1,267 @@
+digraph SubmissionWorkspaceTimeline {
+  graph [
+    rankdir=TB,
+    bgcolor="#FFFFFF",
+    pad=0.24,
+    nodesep=0.42,
+    ranksep=0.50,
+    splines=polyline,
+    outputorder=edgesfirst,
+    compound=true,
+    fontname="Arial",
+    fontsize=18,
+    label="Temporary workspace timeline: validate versus baselines",
+    labelloc=t,
+    labeljust=c
+  ];
+
+  node [
+    shape=box,
+    style="rounded,filled",
+    color="#4B5563",
+    fillcolor="#F8FAFC",
+    fontcolor="#172033",
+    fontname="Arial",
+    fontsize=10.5,
+    margin="0.14,0.09",
+    penwidth=1.1
+  ];
+
+  edge [
+    color="#64748B",
+    fontcolor="#334155",
+    fontname="Arial",
+    fontsize=9,
+    arrowsize=0.72,
+    penwidth=1.05
+  ];
+
+  prepared [
+    fillcolor="#DCEAF7",
+    color="#36698C",
+    label=<<B>PreparedSubmission</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">prepareSubmission</FONT><BR/>source bytes + checker-relative project root + Toolchain>
+  ];
+
+  source_inputs [
+    shape=plain,
+    label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" COLOR="#8B98A7">
+      <TR><TD BGCOLOR="#EEF3F7"><B>Inputs copied or generated in both lanes</B></TD></TR>
+      <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">preparedSourceBytes</FONT> -&gt; <FONT FACE="Consolas">Submission.hs</FONT></TD></TR>
+      <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">submissionWrapperSource</FONT> -&gt; <FONT FACE="Consolas">CheckSubmission.hs</FONT></TD></TR>
+    </TABLE>>
+  ];
+
+  prepared -> source_inputs;
+
+  subgraph cluster_validate {
+    label="validate path";
+    color="#7A6B96";
+    bgcolor="#FCFAFF";
+    penwidth=1.3;
+    style="rounded";
+    fontname="Arial";
+    fontsize=14;
+
+    v_root [
+      fillcolor="#E9E4F3",
+      color="#6E5D88",
+      label=<<B>Create temporary directory</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">validateSubmission; withSystemTempDirectory</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="9">C:/Users/Vadim/AppData/Local/Temp/<BR/>osgt-submission-&lt;random&gt;/</FONT>>
+    ];
+
+    v_tree_inputs [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#8B98A7">
+        <TR><TD BGCOLOR="#EEF3F7"><B>Workspace after setup</B></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">osgt-submission-&lt;random&gt;/</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hs</FONT> (copied bytes)</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- CheckSubmission.hs</FONT> (generated wrapper)</TD></TR>
+      </TABLE>>
+    ];
+
+    v_compile [
+      fillcolor="#FFF0CC",
+      color="#9A6A16",
+      label=<<B>Typecheck both modules</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">runCompiler TypecheckOnly</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="9">ghc --make CheckSubmission.hs<BR/>-fno-code -fno-write-interface</FONT><BR/>Reads both source files and package interfaces<BR/><FONT COLOR="#8A5A17" POINT-SIZE="9">Nonzero exit: shared failure branch above</FONT>>
+    ];
+
+    v_tree_checked [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#8B98A7">
+        <TR><TD BGCOLOR="#E7F3EA"><B>After successful TypecheckOnly</B></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hs</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- CheckSubmission.hs</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT COLOR="#315F41"><B>No .hi or .o files:</B> the tree is unchanged.</FONT></TD></TR>
+      </TABLE>>
+    ];
+
+    v_result [
+      fillcolor="#DDEFE3",
+      color="#3D7650",
+      label=<<B>Return ValidationResult</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">classifyCompilation</FONT><BR/>No later compilation or execution>
+    ];
+
+    v_cleanup [
+      fillcolor="#F2F4F7",
+      color="#667085",
+      label=<<B>Delete the whole temporary tree</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">withSystemTempDirectory</FONT><BR/>runs on normal return and exceptions>
+    ];
+
+    v_root -> v_tree_inputs [label="write files"];
+    v_tree_inputs -> v_compile;
+    v_compile -> v_tree_checked [label="success"];
+    v_tree_checked -> v_result;
+    v_result -> v_cleanup;
+  }
+
+  subgraph cluster_baselines {
+    label="baselines path";
+    color="#36698C";
+    bgcolor="#FAFCFE";
+    penwidth=1.3;
+    style="rounded";
+    fontname="Arial";
+    fontsize=14;
+
+    b_root [
+      fillcolor="#DCEAF7",
+      color="#36698C",
+      label=<<B>Create temporary directory</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">runBaselines; withSystemTempDirectory</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="9">C:/Users/Vadim/AppData/Local/Temp/<BR/>osgt-baselines-&lt;random&gt;/</FONT>>
+    ];
+
+    b_tree_inputs [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#8B98A7">
+        <TR><TD BGCOLOR="#EEF3F7"><B>Workspace after setup</B></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">osgt-baselines-&lt;random&gt;/</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hs</FONT> (copied bytes)</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- CheckSubmission.hs</FONT> (generated wrapper)</TD></TR>
+      </TABLE>>
+    ];
+
+    b_compile_submission [
+      fillcolor="#FFF0CC",
+      color="#9A6A16",
+      label=<<B>Compile untrusted submission</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">compileAndRun -&gt; runCompiler ObjectCode</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="9">ghc --make CheckSubmission.hs<BR/>-fobject-code -no-link</FONT><BR/>Only exact base + public GameAPI units are exposed<BR/><FONT COLOR="#8A5A17" POINT-SIZE="9">Nonzero exit: shared failure branch above</FONT>>
+    ];
+
+    b_tree_objects [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#8B98A7">
+        <TR><TD BGCOLOR="#FFF4D6"><B>After successful ObjectCode</B></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hs</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hi</FONT> (interface)</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.o</FONT> (object code)</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- CheckSubmission.hs</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- CheckSubmission.hi</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- CheckSubmission.o</FONT></TD></TR>
+      </TABLE>>
+    ];
+
+    b_security [
+      fillcolor="#F7E5E5",
+      color="#A84949",
+      penwidth=1.5,
+      label=<<B>Security transition</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">compileAndRun</FONT><BR/>1. <FONT FACE="Consolas">requireObjectFile</FONT> checks Submission.hi/.o<BR/>2. <FONT FACE="Consolas">removeFile</FONT> deletes both source files<BR/>and both CheckSubmission artifacts<BR/><B>Only checked submission artifacts cross the boundary.</B>>
+    ];
+
+    b_tree_checked [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#8B98A7">
+        <TR><TD BGCOLOR="#E7F3EA"><B>After deletion</B></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">osgt-baselines-&lt;random&gt;/</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hi</FONT> (kept for compiling Main)</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- Submission.o</FONT> (kept for linking)</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT COLOR="#8C3434">Deleted: Submission.hs, CheckSubmission.*</FONT></TD></TR>
+      </TABLE>>
+    ];
+
+    runner_source [
+      fillcolor="#E2EDF2",
+      color="#467080",
+      label=<<B>Repository-controlled source</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">C:/Users/Vadim/Downloads/OSGT Tournament/<BR/>validator/runner/Main.hs</FONT>>
+    ];
+
+    b_copy_compile [
+      fillcolor="#FFF0CC",
+      color="#9A6A16",
+      label=<<B>Copy and compile repository-controlled Main</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">copyFile; buildRunner</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="9">ghc -c Main.hs</FONT><BR/>Reads Main.hs + Submission.hi + package interfaces<BR/>Private runner unit ID first enters GHC arguments here>
+    ];
+
+    b_tree_main [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#8B98A7">
+        <TR><TD BGCOLOR="#FFF4D6"><B>After runner compilation</B></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hi</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.o</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Main.hs</FONT> (repository copy)</TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Main.hi</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- Main.o</FONT></TD></TR>
+      </TABLE>>
+    ];
+
+    b_link [
+      fillcolor="#FFF0CC",
+      color="#9A6A16",
+      label=<<B>Link the executable</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">buildRunner</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="9">ghc Main.o Submission.o<BR/>-o .../osgt-baseline-runner.exe</FONT><BR/>Consumes objects and registered package libraries>
+    ];
+
+    b_tree_exe [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#8B98A7">
+        <TR><TD BGCOLOR="#E7F3EA"><B>Runnable workspace</B></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hi / Submission.o</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Main.hs / Main.hi / Main.o</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- osgt-baseline-runner.exe</FONT></TD></TR>
+      </TABLE>>
+    ];
+
+    b_runtime [
+      fillcolor="#DDEFE3",
+      color="#3D7650",
+      penwidth=1.4,
+      label=<<B>Fresh child for one DevelopmentMatch</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">runDevelopmentMatches -&gt; runnerArguments</FONT><BR/>Typical argv: <FONT FACE="Consolas">[&quot;cooperate&quot;, &quot;1&quot;]</FONT><BR/>runner <FONT FACE="Consolas">Main.main</FONT> receives only<BR/><B>baselineName + matchId</B><BR/><FONT COLOR="#315F41">No package database paths or unit IDs are process arguments.</FONT>>
+    ];
+
+    b_cleanup [
+      fillcolor="#F2F4F7",
+      color="#667085",
+      label=<<B>After all matches or first failure</B><BR/>return BaselineReport, then delete whole tree<BR/><FONT FACE="Consolas" POINT-SIZE="9">withSystemTempDirectory</FONT>>
+    ];
+
+    b_root -> b_tree_inputs [label="write files"];
+    b_tree_inputs -> b_compile_submission;
+    b_compile_submission -> b_tree_objects [label="success"];
+    b_tree_objects -> b_security;
+    b_security -> b_tree_checked;
+    b_tree_checked -> b_copy_compile;
+    runner_source -> b_copy_compile [label="copy as Main.hs", color="#467080", fontcolor="#365B69"];
+    b_copy_compile -> b_tree_main [label="writes Main.hi/.o"];
+    b_tree_main -> b_link;
+    b_link -> b_tree_exe [label="writes .exe"];
+    b_tree_exe -> b_runtime;
+    b_runtime -> b_runtime [label="next planned match", color="#3D7650", fontcolor="#315F41", constraint=false, tailport=e, headport=e];
+    b_runtime -> b_cleanup [label="suite ends"];
+  }
+
+  source_inputs -> v_root [label="validate"];
+  source_inputs -> b_root [label="baselines"];
+
+  failure_inset [
+    shape=plain,
+    label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#B9802A">
+      <TR><TD BGCOLOR="#FFF4D6"><B>Failed submission compile (either lane)</B></TD></TR>
+      <TR><TD ALIGN="LEFT"><B>Nonzero exit</B> -&gt; <FONT FACE="Consolas">classifyCompilation</FONT> adds:</TD></TR>
+      <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">trusted-probe/</FONT></TD></TR>
+      <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">|-- Submission.hs</FONT> (generated known-good bot)</TD></TR>
+      <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">`-- CheckSubmission.hs</FONT> (same wrapper)</TD></TR>
+      <TR><TD ALIGN="LEFT">-&gt; <FONT FACE="Consolas">runCompiler</FONT> repeats the lane's same<BR/><FONT FACE="Consolas">TypecheckOnly</FONT> or <FONT FACE="Consolas">ObjectCode</FONT> mode.</TD></TR>
+      <TR><TD ALIGN="LEFT"><FONT FACE="Consolas">TypecheckOnly</FONT> adds no .hi/.o;<BR/><FONT FACE="Consolas">ObjectCode</FONT> may add them inside <FONT FACE="Consolas">trusted-probe/</FONT>.</TD></TR>
+      <TR><TD ALIGN="LEFT"><B>Primary timeout</B> -&gt; return <FONT FACE="Consolas">ValidationTimeout</FONT>;<BR/>do not create or compile the probe.</TD></TR>
+      <TR><TD ALIGN="LEFT">Probe artifacts are disposable and never feed the runner.</TD></TR>
+      <TR><TD BGCOLOR="#EEF3F7"><FONT FACE="Consolas">.hi</FONT> = interface; <FONT FACE="Consolas">.o</FONT> = linker input</TD></TR>
+    </TABLE>>
+  ];
+
+  { rank=same; source_inputs; failure_inset; }
+  source_inputs -> failure_inset [style=invis, weight=50];
+}

@@ -1,0 +1,327 @@
+digraph ToolchainCommandAssembly {
+  graph [
+    rankdir=TB,
+    bgcolor="#FFFFFF",
+    pad=0.20,
+    nodesep=0.30,
+    ranksep=0.42,
+    splines=polyline,
+    outputorder=edgesfirst,
+    newrank=true,
+    fontname="Arial",
+    fontsize=19,
+    label="Current toolchain discovery and GHC argument assembly",
+    labelloc=t,
+    labeljust=c
+  ];
+
+  node [
+    shape=box,
+    style="rounded,filled",
+    color="#52606D",
+    fillcolor="#F8FAFC",
+    fontcolor="#172033",
+    fontname="Arial",
+    fontsize=11,
+    margin="0.15,0.09",
+    penwidth=1.05
+  ];
+
+  edge [
+    color="#64748B",
+    fontcolor="#334155",
+    fontname="Arial",
+    fontsize=10,
+    arrowsize=0.72,
+    penwidth=1.0
+  ];
+
+  subgraph cluster_discovery {
+    label="1. Discover the exact units built in this checkout";
+    color="#A8BDD0";
+    fillcolor="#F5F9FC";
+    style="rounded,filled";
+    fontname="Arial";
+    fontsize=14;
+    margin=16;
+
+    executable_path [
+      shape=note,
+      fillcolor="#E7F0F7",
+      color="#557C99",
+      label=<<B>Current checker executable</B><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">C:\Users\Vadim\Downloads\OSGT Tournament\</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">dist-newstyle\build\x86_64-windows\ghc-9.10.3\</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">osgt-tournament-0.1.0.0\x\osgt\build\osgt\osgt.exe</FONT>>
+    ];
+
+    find_root [
+      fillcolor="#EDF3F8",
+      color="#557C99",
+      label=<<B>findProjectRoot</B><BR/><FONT POINT-SIZE="10">Walk upward from the checker executable</FONT><BR/><FONT POINT-SIZE="10">until osgt-tournament.cabal exists.</FONT>>
+    ];
+
+    project_root [
+      shape=note,
+      fillcolor="#E7F0F7",
+      color="#557C99",
+      label=<<B>projectRoot :: FilePath</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">C:\Users\Vadim\Downloads\</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">OSGT Tournament</FONT>>
+    ];
+
+    discover [
+      fillcolor="#DCEAF7",
+      color="#36698C",
+      penwidth=1.3,
+      label=<<B>discoverToolchain projectRoot</B><BR/><FONT POINT-SIZE="10">Coordinate Cabal/GHC checks and package lookup.</FONT><BR/><FONT POINT-SIZE="10">Every selected value must belong to this build.</FONT>>
+    ];
+
+    executable_path -> find_root -> project_root -> discover;
+    { rank=same; executable_path; find_root; project_root; }
+
+    subgraph cluster_compiler_discovery {
+      label="Compiler selected by Cabal";
+      color="#B7C9D8";
+      fillcolor="#FAFCFE";
+      style="rounded,filled";
+      fontsize=12;
+      margin=12;
+
+      requested_compiler [
+        shape=note,
+        fillcolor="#E7F0F7",
+        color="#557C99",
+        label=<<B>findBuildCompiler</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">C:\Users\Vadim\ghcup\bin\</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">ghc-9.10.3.exe</FONT>>
+      ];
+
+      cabal_path [
+        fillcolor="#FFF2D8",
+        color="#A56E18",
+        label=<<B>cabal path invocation</B><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">executable = C:\Users\Vadim\ghcup\bin\cabal.exe</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">cwd = C:\Users\Vadim\Downloads\OSGT Tournament</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">args = [&quot;-v0&quot;, &quot;path&quot;,</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">  &quot;--with-compiler=C:\Users\Vadim\ghcup\bin\</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">   ghc-9.10.3.exe&quot;,</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">  &quot;--output-format=key-value&quot;]</FONT>>
+      ];
+
+      cabal_fields [
+        shape=note,
+        fillcolor="#E8F3EC",
+        color="#4E7D5D",
+        label=<<B>Relevant cabal path fields</B><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">compiler-id: ghc-9.10.3</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">compiler-path:</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">  C:\Users\Vadim\ghcup\bin\ghc-9.10.3.exe</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">compiler-store-path:</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">  C:\Users\Vadim\cabal\store\ghc-9.10.3-b42a</FONT>>
+      ];
+
+      version_check [
+        label=<<B>Version check in discoverToolchain</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">ghc-9.10.3.exe [&quot;--numeric-version&quot;]</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">-&gt; &quot;9.10.3&quot;</FONT><BR/><FONT POINT-SIZE="10">Must match the GHC that built osgt.</FONT>>
+      ];
+
+      requested_compiler -> cabal_path [label="one argument"];
+      cabal_path -> cabal_fields [label="stdout"];
+      cabal_fields -> version_check [label="compiler-path"];
+      { rank=same; requested_compiler; cabal_path; }
+      { rank=same; cabal_fields; version_check; }
+    }
+
+    discover -> requested_compiler [label="find compiler, then run Cabal"];
+
+    subgraph cluster_package_discovery {
+      label="Package registrations selected from the local package DB";
+      color="#B7C9D8";
+      fillcolor="#FAFCFE";
+      style="rounded,filled";
+      fontsize=12;
+      margin=12;
+
+      local_db [
+        shape=folder,
+        style="filled",
+        fillcolor="#E7F0F7",
+        color="#557C99",
+        label=<<B>Winning local package DB candidate</B><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">C:\Users\Vadim\Downloads\OSGT Tournament\</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">dist-newstyle\packagedb\ghc-9.10.3</FONT><BR/><FONT POINT-SIZE="10">Candidates come from checker ancestors, with a project-root fallback.</FONT>>
+      ];
+
+      public_conf [
+        shape=note,
+        fillcolor="#F3F6F8",
+        label=<<B>Typical input: current public registration</B><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">C:\Users\Vadim\Downloads\OSGT Tournament\</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">dist-newstyle\packagedb\ghc-9.10.3\</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">osgt-tournament-0.1.0.0-inplace.conf</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">name: osgt-tournament</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">exposed: True</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">exposed-modules: GameAPI</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">id: osgt-tournament-0.1.0.0-inplace</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">depends: base-4.20.2.0-39f9</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">  osgt-tournament-0.1.0.0-inplace-runner-internal</FONT>>
+      ];
+
+      runner_conf [
+        shape=note,
+        fillcolor="#F3F6F8",
+        label=<<B>Typical input: current runner registration</B><BR ALIGN="LEFT"/><FONT POINT-SIZE="10">Cabal generated this file while building the project.</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">C:\Users\Vadim\Downloads\OSGT Tournament\</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">dist-newstyle\packagedb\ghc-9.10.3\</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">osgt-tournament-0.1.0.0-inplace-</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">runner-internal.conf</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">package-name: osgt-tournament</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">lib-name: runner-internal</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">id: osgt-tournament-0.1.0.0-inplace-</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">  runner-internal</FONT>>
+      ];
+
+      read_public [
+        label=<<B>readPublicDescription</B><BR/><FONT POINT-SIZE="10">Representative parser output:</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">Just PackageDescription</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10"> { packageUnitId =</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">     &quot;osgt-tournament-0.1.0.0-inplace&quot;</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10"> , packageBaseUnitId =</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">     &quot;base-4.20.2.0-39f9&quot; }</FONT>>
+      ];
+
+      read_runner [
+        label=<<B>readRunnerInternalUnitId</B><BR/><FONT POINT-SIZE="10">Representative parser output:</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">Just &quot;osgt-tournament-0.1.0.0-inplace-</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">runner-internal&quot;</FONT>>
+      ];
+
+      find_public [
+        fillcolor="#EDF3F8",
+        color="#557C99",
+        label=<<B>findPublicPackage candidates</B><BR/><FONT POINT-SIZE="10">Require exactly one exposed GameAPI registration.</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">-&gt; (localPackageDb, PackageDescription)</FONT>>
+      ];
+
+      find_runner [
+        fillcolor="#EDF3F8",
+        color="#557C99",
+        label=<<B>findRunnerInternalPackage localPackageDb</B><BR/><FONT POINT-SIZE="10">Require exactly one matching registration.</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">-&gt; &quot;osgt-tournament-0.1.0.0-inplace-</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">runner-internal&quot;</FONT>>
+      ];
+
+      local_db -> public_conf [label="scan .conf files"];
+      local_db -> runner_conf [label="same DB"];
+      public_conf -> read_public -> find_public;
+      runner_conf -> read_runner [label="Cabal's id: field supplies the string"];
+      read_runner -> find_runner;
+      { rank=same; public_conf; runner_conf; }
+      { rank=same; read_public; read_runner; }
+      { rank=same; find_public; find_runner; }
+    }
+
+    cabal_fields -> local_db [label="compiler-id + checker-relative roots"];
+
+    toolchain [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" COLOR="#3D7650" BGCOLOR="#E8F3EC">
+        <TR><TD><B>Toolchain returned by discoverToolchain</B></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas" POINT-SIZE="10">toolchainCompiler = compiler-path above</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas" POINT-SIZE="10">toolchainStorePackageDb = compiler-store-path + \package.db</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas" POINT-SIZE="10">toolchainLocalPackageDb = winning local DB above</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas" POINT-SIZE="10">toolchainApiUnitId =</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">  &quot;osgt-tournament-0.1.0.0-inplace&quot;</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas" POINT-SIZE="10">toolchainRunnerUnitId =</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">  &quot;osgt-tournament-0.1.0.0-inplace-runner-internal&quot;</FONT></TD></TR>
+        <TR><TD ALIGN="LEFT"><FONT FACE="Consolas" POINT-SIZE="10">toolchainBaseUnitId = &quot;base-4.20.2.0-39f9&quot;</FONT></TD></TR>
+      </TABLE>>
+    ];
+
+    version_check -> toolchain [label="verified compiler", color="#3D7650", fontcolor="#315F41"];
+    find_public -> toolchain [label="local DB + API/base IDs", color="#3D7650", fontcolor="#315F41"];
+    find_runner -> toolchain [label="runner unit ID", color="#3D7650", fontcolor="#315F41"];
+  }
+
+  subgraph cluster_assembly {
+    label="2. Assemble argument arrays and invoke GHC";
+    color="#C7B377";
+    fillcolor="#FFFCF3";
+    style="rounded,filled";
+    fontname="Arial";
+    fontsize=14;
+    margin=16;
+
+    process_rule [
+      shape=plain,
+      label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="6" COLOR="#36698C" BGCOLOR="#E7F0F7">
+        <TR><TD><B>Process rule for every invocation below</B></TD></TR>
+        <TR><TD><FONT FACE="Consolas" POINT-SIZE="10">runCapturedProcess ... toolchainCompiler arguments</FONT></TD></TR>
+        <TR><TD><FONT FACE="Consolas" POINT-SIZE="10">proc toolchainCompiler arguments</FONT></TD></TR>
+        <TR><TD><FONT POINT-SIZE="10">arguments :: [String]; no shell command is assembled.</FONT></TD></TR>
+      </TABLE>>
+    ];
+
+    toolchain -> process_rule [label="same executable and Toolchain values"];
+
+    subgraph cluster_untrusted {
+      label="Submission compilation: validate and baselines";
+      color="#D6A855";
+      fillcolor="#FFF9EC";
+      style="rounded,filled";
+      fontsize=12;
+      margin=12;
+
+      run_compiler [
+        fillcolor="#FFF0CC",
+        color="#9A6A16",
+        penwidth=1.3,
+        label=<<B>runCompiler mode timeoutSeconds tempDir toolchain</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">sourceFile = &quot;CheckSubmission.hs&quot;</FONT><BR/><FONT POINT-SIZE="10">validate uses its CLI timeout (default 30); baselines uses 30.</FONT><BR/><FONT COLOR="#8C3434" POINT-SIZE="10"><B>No direct -package-id for the runner unit.</B></FONT><BR/><FONT POINT-SIZE="10">GameAPI may load it as a dependency, but submission source</FONT><BR/><FONT POINT-SIZE="10">cannot import its private modules.</FONT>>
+      ];
+
+      public_package_args [
+        shape=plain,
+        label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#9A6A16" BGCOLOR="#FFF6DF">
+          <TR><TD><B>Submission package arguments</B></TD></TR>
+          <TR><TD ALIGN="LEFT"><B>Database setup:</B> <FONT FACE="Consolas" POINT-SIZE="10">-package-env=-; -clear-package-db;</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">-global-package-db; -package-db &lt;storePackageDb&gt;;</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">-package-db &lt;localPackageDb&gt;; -hide-all-packages</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><B>Direct units:</B> <FONT FACE="Consolas" POINT-SIZE="10">-package-id &lt;baseUnitId&gt;;</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">-package-id &lt;apiUnitId&gt;</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><B>Safe trust:</B> <FONT FACE="Consolas" POINT-SIZE="10">-trust base; -trust osgt-tournament;</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">-trust ghc-internal; -hide-package ghc-internal</FONT></TD></TR>
+        </TABLE>>
+      ];
+
+      source_args [
+        shape=plain,
+        label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#9A6A16" BGCOLOR="#FFF6DF">
+          <TR><TD><B>Submission source arguments</B></TD></TR>
+          <TR><TD ALIGN="LEFT"><B>Language:</B> <FONT FACE="Consolas" POINT-SIZE="10">-XHaskell2010; -XSafe; -fpackage-trust</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><B>Reject deferred errors:</B> <FONT FACE="Consolas" POINT-SIZE="10">-fno-defer-type-errors;</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">-fno-defer-typed-holes; -fno-defer-out-of-scope-variables</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><B>Keep outputs local:</B> <FONT FACE="Consolas" POINT-SIZE="10">-i; -i.; -tmpdir .; -odir .;</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">-hidir .; -stubdir .</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><B>Build:</B> <FONT FACE="Consolas" POINT-SIZE="10">--make; -fforce-recomp; -Wall; -Wwarn; -v0;</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">CheckSubmission.hs</FONT></TD></TR>
+        </TABLE>>
+      ];
+
+      typecheck_mode [
+        fillcolor="#E8F3EC",
+        color="#4E7D5D",
+        label=<<B>validate: TypecheckOnly</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">++ [&quot;-fno-code&quot;, &quot;-fno-write-interface&quot;]</FONT><BR/><FONT POINT-SIZE="10">GHC checks CheckSubmission.hs and imported</FONT><BR/><FONT POINT-SIZE="10">Submission.hs; it writes neither .hi nor .o.</FONT>>
+      ];
+
+      object_mode [
+        fillcolor="#E8F3EC",
+        color="#4E7D5D",
+        label=<<B>baselines: ObjectCode</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">++ [&quot;-fobject-code&quot;, &quot;-no-link&quot;]</FONT><BR/><FONT POINT-SIZE="10">GHC writes CheckSubmission.hi/.o and</FONT><BR/><FONT POINT-SIZE="10">Submission.hi/.o; it does not link yet.</FONT>>
+      ];
+
+      run_compiler -> public_package_args [label="starts with"];
+      public_package_args -> source_args [label="++"];
+      source_args -> typecheck_mode [label="++ mode args"];
+      source_args -> object_mode [label="++ mode args"];
+      { rank=same; typecheck_mode; object_mode; }
+    }
+
+    process_rule -> run_compiler [label="executable + separate arguments"];
+
+    subgraph cluster_runner {
+      label="Runner compilation and linking: baselines only";
+      color="#7DA389";
+      fillcolor="#F3FAF5";
+      style="rounded,filled";
+      fontsize=12;
+      margin=12;
+
+      build_runner [
+        fillcolor="#DDEFE3",
+        color="#3D7650",
+        penwidth=1.3,
+        label=<<B>buildRunner tempDir toolchain</B><BR/><FONT POINT-SIZE="10">Reached only after ObjectCode succeeds, required artifacts</FONT><BR/><FONT POINT-SIZE="10">exist, submission source is removed, and Main.hs is copied in.</FONT>>
+      ];
+
+      runner_args_fn [
+        fillcolor="#DDEFE3",
+        color="#3D7650",
+        label=<<B>runnerCompilerArguments toolchain</B><BR/><FONT POINT-SIZE="10">Binds base ID, API ID, and runner ID.</FONT><BR/><FONT POINT-SIZE="10">buildRunner uses this prefix for both GHC calls.</FONT>>
+      ];
+
+      runner_args [
+        shape=plain,
+        label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5" COLOR="#3D7650" BGCOLOR="#E8F3EC">
+          <TR><TD><B>Runner package arguments</B></TD></TR>
+          <TR><TD ALIGN="LEFT">Same database setup as above, then:</TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas" POINT-SIZE="10">-package-id &lt;baseUnitId&gt;</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">-package-id &lt;apiUnitId&gt;</FONT></TD></TR>
+          <TR><TD ALIGN="LEFT"><FONT FACE="Consolas" COLOR="#8C3434" POINT-SIZE="10"><B>-package-id &quot;osgt-tournament-0.1.0.0-inplace-</B></FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" COLOR="#8C3434" POINT-SIZE="10"><B>runner-internal&quot;</B></FONT></TD></TR>
+          <TR><TD BGCOLOR="#E7F0F7"><FONT POINT-SIZE="10"><B>Why this ID is needed</B></FONT><BR ALIGN="LEFT"/><FONT POINT-SIZE="10">Compile: the registration selects import-dirs containing private .hi files.</FONT><BR ALIGN="LEFT"/><FONT POINT-SIZE="10">Link: it selects library-dirs and hs-libraries for the private library.</FONT><BR ALIGN="LEFT"/><FONT POINT-SIZE="10">It is compiler metadata, not a match ID or a value given to the bot.</FONT></TD></TR>
+        </TABLE>>
+      ];
+
+      compile_main [
+        fillcolor="#E8F3EC",
+        color="#4E7D5D",
+        label=<<B>First GHC invocation: compile runner Main</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">runner package arguments ++</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">[ -XHaskell2010; local .hi/.o paths; -Wall; -Wwarn;</FONT><BR/><FONT FACE="Consolas" POINT-SIZE="10">  -v0; -c; Main.hs ]</FONT><BR/><FONT POINT-SIZE="10">Private imports resolve; GHC writes Main.hi and Main.o.</FONT>>
+      ];
+
+      link_runner [
+        fillcolor="#E8F3EC",
+        color="#4E7D5D",
+        label=<<B>Second GHC invocation: link</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">runner package arguments ++</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">[ &quot;-v0&quot;, &quot;Main.o&quot;, &quot;Submission.o&quot;, &quot;-o&quot;,</FONT><BR ALIGN="LEFT"/><FONT FACE="Consolas" POINT-SIZE="10">  &quot;&lt;fresh tempDir&gt;\osgt-baseline-runner.exe&quot; ]</FONT><BR/><FONT POINT-SIZE="10">The registered private library is linked into the executable.</FONT>>
+      ];
+
+      build_runner -> runner_args_fn [label="calls twice"];
+      runner_args_fn -> runner_args [label="shared prefix"];
+      runner_args -> compile_main [label="++ compile suffix"];
+      compile_main -> link_runner [label="success; rebuild prefix ++ link suffix"];
+    }
+
+    object_mode -> build_runner [label="ObjectCode success only", color="#3D7650", fontcolor="#315F41"];
+  }
+}

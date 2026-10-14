@@ -144,7 +144,7 @@ runBaselines includeMatches sourcePath = do
       withSystemTempDirectory "osgt-baselines-" $ \temporaryDirectory ->
         compileAndRun includeMatches temporaryDirectory preparedSubmission
 
--- | Compile the checked wrapper to object code, then build a trusted runner
+-- | Compile the checked wrapper to object code, then build the baseline runner
 -- around the resulting submission artifacts and execute the fixed schedule.
 compileAndRun
   :: Bool
@@ -190,10 +190,10 @@ compileAndRun
       -- The project root is discovered from the executable, never from the
       -- caller's working directory or submission path.
       copyFile
-        (preparedProjectRoot </> "validator" </> "trusted-runner" </> "Main.hs")
+        (preparedProjectRoot </> "validator" </> "runner" </> "Main.hs")
         (temporaryDirectory </> "Main.hs")
       runnerResult <-
-        buildTrustedRunner temporaryDirectory preparedToolchain
+        buildRunner temporaryDirectory preparedToolchain
       case runnerResult of
         Left report -> pure (withCompileDiagnostics validationResult report)
         Right executable ->
@@ -220,13 +220,14 @@ requireObjectFile path = do
   when (not exists) $
     ioError (userError ("GHC did not produce required artifact: " ++ path))
 
--- | Compile trusted Main separately, then link it against the already-built
--- submission. Submission source is never compiled with runner-internal exposed.
-buildTrustedRunner
+-- | Compile the repository-controlled runner Main separately, then link it
+-- against the already-built submission. Submission source is never compiled
+-- with runner-internal exposed.
+buildRunner
   :: FilePath
   -> Toolchain
   -> IO (Either BaselineReport FilePath)
-buildTrustedRunner temporaryDirectory toolchain = do
+buildRunner temporaryDirectory toolchain = do
   environment <- sanitizedEnvironment
   compileResult <-
     runCapturedProcess
@@ -234,7 +235,7 @@ buildTrustedRunner temporaryDirectory toolchain = do
       temporaryDirectory
       environment
       (toolchainCompiler toolchain)
-      ( trustedCompilerArguments toolchain
+      ( runnerCompilerArguments toolchain
           ++ [ "-XHaskell2010"
              , "-i"
              , "-i."
@@ -259,7 +260,7 @@ buildTrustedRunner temporaryDirectory toolchain = do
         ( Left
             (emptyFailureReport
               BenchmarkTimeout
-              "trusted_runner_compile"
+              "runner_compile"
               ( "GHC exceeded the fixed compilation timeout"
                   : compilerDiagnostics standardOutput standardError
               )
@@ -270,8 +271,8 @@ buildTrustedRunner temporaryDirectory toolchain = do
         ( Left
             (emptyFailureReport
               BenchmarkLinkError
-              "trusted_runner_compile"
-              ( ("trusted runner compilation failed with " ++ show code)
+              "runner_compile"
+              ( ("runner compilation failed with " ++ show code)
                   : compilerDiagnostics standardOutput standardError
               )
             )
@@ -285,7 +286,7 @@ buildTrustedRunner temporaryDirectory toolchain = do
           temporaryDirectory
           environment
           (toolchainCompiler toolchain)
-          ( trustedCompilerArguments toolchain
+          ( runnerCompilerArguments toolchain
               ++ [ "-v0"
                  , "Main.o"
                  , "Submission.o"
@@ -322,11 +323,11 @@ buildTrustedRunner temporaryDirectory toolchain = do
           requireObjectFile executable
           pure (Right executable)
 
--- | Expose the exact package units needed by trusted Main. These arguments
+-- | Expose the exact package units needed by the runner's Main. These arguments
 -- include runner-internal and must never be used to compile submission source.
-trustedCompilerArguments :: Toolchain -> [String]
-trustedCompilerArguments Toolchain {toolchainStorePackageDb, toolchainLocalPackageDb, toolchainBaseUnitId, toolchainApiUnitId, toolchainRunnerUnitId} =
-  [ "-package-env=-"
+runnerCompilerArguments :: Toolchain -> [String]
+runnerCompilerArguments Toolchain {toolchainStorePackageDb, toolchainLocalPackageDb, toolchainBaseUnitId, toolchainApiUnitId, toolchainRunnerUnitId} =
+  [ "-package-env=-" -- Do not read a "package environment file"
   , "-clear-package-db"
   , "-global-package-db"
   , "-package-db"

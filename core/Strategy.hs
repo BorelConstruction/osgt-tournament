@@ -14,7 +14,7 @@ import Game (Action)
 -- are represented.
 data Bot = HiddenBot (Bot -> StrategyM Action)
 
--- | A strategy computation runs against the context supplied by the trusted
+-- | A strategy computation runs against the context supplied by the runner
 -- runtime. Its constructor is not available through the submission API.
 newtype StrategyM a = HiddenM (Env -> IO a)
 

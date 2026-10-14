@@ -122,12 +122,12 @@ digraph ExecutionFlow {
   runner_compile [
     fillcolor="#FFF0CC",
     color="#9A6A16",
-    label=<<B>Compile trusted runner into Main.o</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">buildTrustedRunner</FONT>>
+    label=<<B>Compile runner into Main.o</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">buildRunner</FONT>>
   ];
   link [
     fillcolor="#FFF0CC",
     color="#9A6A16",
-    label=<<B>Link Main.o + Submission.o</B><BR/>into runner executable<BR/><FONT FACE="Consolas" POINT-SIZE="10">buildTrustedRunner</FONT>>
+    label=<<B>Link Main.o + Submission.o</B><BR/>into runner executable<BR/><FONT FACE="Consolas" POINT-SIZE="10">buildRunner</FONT>>
   ];
   baseline_build_output [
     fillcolor="#F3E5EA",
@@ -149,7 +149,7 @@ digraph ExecutionFlow {
   run_match [
     fillcolor="#E2EDF2",
     color="#467080",
-    label=<<B>Execute submission as A</B><BR/>and baseline as B<BR/><FONT FACE="Consolas" POINT-SIZE="10">trusted Main.main -&gt; runMatch</FONT>>
+    label=<<B>Execute submission as A</B><BR/>and baseline as B<BR/><FONT FACE="Consolas" POINT-SIZE="10">runner Main.main -&gt; runMatch</FONT>>
   ];
   retain [
     label=<<B>Parse and retain MatchRecord</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">parseChildResult; normalizeMatch</FONT>>
