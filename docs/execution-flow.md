@@ -4,7 +4,7 @@
 
 The submitted-file CLI is `osgt`. It currently has two useful command paths:
 `validate`, which only checks source and types, and `baselines`, which compiles
-and runs the bot in the fixed `development-v2` suite. There is not yet a general
+and runs the bot in the fixed `development-v3` suite. There is not yet a general
 final-tournament CLI. The separate `osgt-example` executable runs the two
 repository examples and does not accept a submission path. These entry points
 are defined in [`osgt-tournament.cabal`](../osgt-tournament.cabal#L67-L93) and
@@ -66,7 +66,7 @@ module name, export, and type without evaluating the value
 | Known-good probe | Only after a nonzero submission compile, in the same mode | Only after a nonzero submission compile, in the same mode |
 | Compile runner | No | Yes |
 | Link executable | No | Yes |
-| Execute submitted bot | Never | In up to 40 match children: one final player-A call per match, plus any calls made by nested simulations |
+| Execute submitted bot | Never | In up to 80 match children: one final player-A call per match, plus any calls made by nested simulations |
 
 The individual tool and compiler invocations are:
 
@@ -148,12 +148,12 @@ network, memory, or CPU security sandbox.
 
 ### What a match does
 
-`developmentMatches` is a fixed list of 40 `DevelopmentMatch` values: ten each
-against `cooperate`, `defect`, `fair`, and `coin_toss`, with stable match IDs
-1 through 40. The suite fixes the depth stop probability at `1/3` and uses
+`developmentMatches` is a fixed list of 80 `DevelopmentMatch` values: ten each
+against `cooperate`, `defect`, `fair`, `coin_toss`, `epsilon_naive_fair`,
+`exploit`, `punish`, and `budget_burner`, with stable match IDs 1 through 80. The suite fixes the depth stop probability at `1/3` and uses
 public development seeds
 ([`DevelopmentSuite.hs`](../core/DevelopmentSuite.hs#L22-L83),
-[`Baselines.hs`](../core/Baselines.hs#L17-L65)).
+[`Baselines.hs`](../core/Baselines.hs#L23-L152)).
 
 Inside the child, `runMatch` derives a depth seed and separate A/B bot seeds
 from the match ID. It samples one maximum simulation depth, runs the submission
@@ -291,7 +291,7 @@ cabal run osgt -- baselines test/submission-validation/fixtures/accept-always-co
    `OSGT_MATCH_V1 1 C C 2 2`; `parseChildResult` creates a `ChildMatchResult`
    with those five values, and `normalizeMatch` creates a `MatchRecord` for
    `Cooperate`, repetition 1, ID 1, depth 1, actions `C/C`, and payoffs `2/2`.
-5. The same executable is started afresh for the remaining 39 plan values. With
+5. The same executable is started afresh for the remaining 79 plan values. With
    the current fixed seeds, the final summaries are:
 
 | Baseline | Completed joint actions | Submission payoff | Baseline payoff |
@@ -300,13 +300,21 @@ cabal run osgt -- baselines test/submission-validation/fixtures/accept-always-co
 | `defect` | `CD = 10` | total 0, mean 0 | total 30, mean 3 |
 | `fair` | `CC = 10` | total 20, mean 2 | total 20, mean 2 |
 | `coin_toss` | `CC = 4`, `CD = 6` | total 8, mean 0.8 | total 26, mean 2.6 |
+| `epsilon_naive_fair` | `CC = 10` | total 20, mean 2 | total 20, mean 2 |
+| `exploit` | `CC = 4`, `CD = 6` | total 8, mean 0.8 | total 26, mean 2.6 |
+| `punish` | `CC = 10` | total 20, mean 2 | total 20, mean 2 |
+| `budget_burner` | `CD = 10` | total 0, mean 0 | total 30, mean 3 |
 
-All four summaries have ten submission cooperations and zero defections. `fair`
-also cooperates because its simulation either observes this bot's `C` or, at
-depth zero, uses its own cooperative fallback. The in-memory result is a
-`BaselineReport` with `BenchmarkOk`, four `BaselineSummary` values, empty
-diagnostics, no failure, and `Just` 40 raw records. JSON encoding adds
-`development-v2` and the fixed settings, and `benchmarkExitCode` returns 0.
+All eight summaries have ten submission cooperations and zero defections.
+`fair`, `epsilon_naive_fair`, and `punish` also cooperate because each
+simulation either observes this bot's `C` or, at depth zero, uses the bot's
+cooperative fallback. `exploit` defects in the six matches with a positive
+sampled depth, because the submission would cooperate with `defect`; it
+cooperates in the four depth-zero matches. `budget_burner` always defects. The
+in-memory result is a `BaselineReport` with `BenchmarkOk`, eight
+`BaselineSummary` values, empty diagnostics, no failure, and `Just` 80 raw
+records. JSON encoding adds `development-v3` and the fixed settings, and
+`benchmarkExitCode` returns 0.
 
 If the submission instead fails the object-code compile, the ordinary path runs
 the known-good `ObjectCode` probe. When that probe succeeds,

@@ -123,13 +123,17 @@ expectedAlwaysDefectReport :: Value
 expectedAlwaysDefectReport =
   object
     [ "status" .= ("ok" :: String)
-    , "baseline_set" .= ("development-v2" :: String)
+    , "baseline_set" .= ("development-v3" :: String)
     , "settings" .= expectedSettings
     , "results"
         .= [ expectedSummary "cooperate" 10 0 30 3 0 0
            , expectedSummary "defect" 0 10 10 1 10 1
            , expectedSummary "fair" 2 8 14 1.4 8 0.8
            , expectedSummary "coin_toss" 4 6 18 1.8 6 0.6
+           , expectedSummary "epsilon_naive_fair" 6 4 22 2.2 4 0.4
+           , expectedSummary "exploit" 4 6 18 1.8 6 0.6
+           , expectedSummary "punish" 3 7 16 1.6 7 0.7
+           , expectedSummary "budget_burner" 0 10 10 1 10 1
            ]
     , "diagnostics" .= ([] :: [String])
     ]
@@ -265,7 +269,7 @@ assertFailureReport expectedStatus expectedExitCode expectedPhase result = do
   assertEqual "failure exit code" expectedExitCode (commandExitCode result)
   report <- requireObject "baseline report" (commandValue result)
   assertField "failure status" "status" (String expectedStatus) report
-  assertField "baseline set" "baseline_set" (String "development-v2") report
+  assertField "baseline set" "baseline_set" (String "development-v3") report
   assertField "fixed settings" "settings" expectedSettings report
   diagnostics <- requireArrayField "diagnostics" report
   assertTrue "failed baseline evaluation returned no diagnostics" (not (null diagnostics))

@@ -41,7 +41,7 @@ cabal run osgt -- validate path\to\strategy.hs --json --timeout-seconds 30
 ```
 
 The default compiler timeout is 30 seconds. An explicit timeout must be a
-positive whole number. Human output begins with the status. JSON mode writes
+positive whole number.
 exactly one object to standard output:
 
 ```json
@@ -93,18 +93,33 @@ command reaches match execution:
 cabal run osgt -- baselines path\to\strategy.hs --include-matches
 ```
 
-Development suite `development-v2` always runs all four public baselines:
+Development suite `development-v3` always runs all eight public baselines:
 
 - `cooperate` always returns `C`.
 - `defect` always returns `D`.
 - `fair` simulates its opponent against `fair`, copies a returned action, and
   returns `C` when simulation returns `Nothing`.
 - `coin_toss` uses `uniform 2`, returning `C` for zero and `D` for one.
+- `epsilon_naive_fair` uses `uniform 10` and returns `C` for zero. Otherwise it
+  simulates its opponent against
+  `epsilon_naive_fair`.
+- `exploit` simulates its opponent against `defect` and returns `D` if the
+  opponent would cooperate there. Otherwise it behaves like `fair`, but
+  simulates its opponent against `exploit`.
+- `punish` simulates its opponent against `cooperate` and returns `D` if the
+  opponent would defect there. Otherwise it behaves like `fair`, but simulates
+  its opponent against `punish`.
+- `budget_burner` simulates itself against its opponent, so that the chain of
+  simulations reaches the depth limit, then returns `D`.
+
+These correspond to the baseline table in the project specification. The design
+specification records how each table row was interpreted.
 
 Each baseline gets ten matches, with the submission always as player A.
 Match IDs are permanently assigned in registry order: `cooperate` uses 1--10,
-`defect` 11--20, `fair` 21--30, and `coin_toss` 31--40. New baselines are
-appended rather than changing these assignments.
+`defect` 11--20, `fair` 21--30, `coin_toss` 31--40, `epsilon_naive_fair`
+41--50, `exploit` 51--60, `punish` 61--70, and `budget_burner` 71--80. New
+baselines are appended rather than changing these assignments.
 
 The suite uses simulation-depth stop probability `1/3` and these public,
 development-only seeds:
@@ -125,7 +140,7 @@ put the submission first:
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v2",
+  "baseline_set": "development-v3",
   "settings": {
     "repetitions_per_baseline": 10,
     "simulation_depth_stop_probability": "1/3"
@@ -145,7 +160,7 @@ put the submission first:
 ```
 
 The example shows the shape of one result item; a successful real response has
-all four. With `--include-matches`, the top-level `matches` array records the
+all eight. With `--include-matches`, the top-level `matches` array records the
 `baseline`, `repetition`, `match_id`, `sampled_simulation_depth`,
 `submission_action`, `baseline_action`, `submission_payoff`, and
 `baseline_payoff` for every completed match. Failures before match execution
@@ -243,8 +258,6 @@ config =
 ```
 
 `MatchResult` contains the chosen simulation depth, final actions, and payoffs.
-It does not contain the match ID. The caller already has `MatchConfig.matchId`
-and writes that ID beside the result in the tournament log.
 
 ## Seeds and match IDs
 

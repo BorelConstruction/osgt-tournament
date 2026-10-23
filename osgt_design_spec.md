@@ -304,15 +304,57 @@ and elapsed-time limits.
 
 ## 9. Development Baselines
 
-Development baseline set `development-v2` is fixed, visible, and intentionally
-small:
+Development baseline set `development-v3` is fixed and visible. It contains
+the baseline strategies in the project specification's table:
 
-| Public name | Behavior |
-| --- | --- |
-| `cooperate` | Always return `C`. |
-| `defect` | Always return `D`. |
-| `fair` | Simulate the opponent against `fair`; copy `Just action` and return `C` for `Nothing`. |
-| `coin_toss` | Use `uniform 2`; return `C` for zero and `D` for one. |
+| Public name | Specification name | Behavior |
+| --- | --- | --- |
+| `cooperate` | CooperateBot | Always return `C`. |
+| `defect` | DefectBot | Always return `D`. |
+| `fair` | FaitBot | Simulate the opponent against `fair`; copy `Just action` and return `C` for `Nothing`. |
+| `coin_toss` | RandomBot | Use `uniform 2`; return `C` for zero and `D` for one. |
+| `epsilon_naive_fair` | ε-naive FairBot | Use `uniform 10`; return `C` for zero. Otherwise simulate the opponent against `epsilon_naive_fair`; copy `Just action` and return `C` for `Nothing`. |
+| `exploit` | ExploitBot | Simulate the opponent against `defect`; return `D` for `Just C`. Otherwise simulate the opponent against `exploit`; copy `Just action` and return `C` for `Nothing`. |
+| `punish` | PunisherBot | Simulate the opponent against `cooperate`; return `D` for `Just D`. Otherwise simulate the opponent against `punish`; copy `Just action` and return `C` for `Nothing`. |
+| `budget_burner` | BudgetBurner | Simulate `budget_burner` against the opponent, ignore the result, and return `D`. |
+
+The following choices interpret the project specification's table:
+
+- `fair` and `coin_toss` keep their version 2 public names. Their behavior
+  already matched the FaitBot and RandomBot rows, and keeping the names
+  preserves the existing registry entries.
+- The table's ε-grounded FairBot is named ε-naive FairBot here, with
+  ε = 1/10. In Oesterheld's ε-grounded FairBot, ε makes mutual simulation
+  terminate. The sampled depth limit already does that here, so ε only adds
+  unconditional cooperation. The bot always cooperates with a copy of itself:
+  each level either cooperates directly or copies a level that does, and the
+  cutoff cooperates. At positive depth it defects against `defect` with
+  probability 1 − ε. At depth zero it cooperates. With `p = 1/3`, it therefore
+  cooperates with `defect` in a match with probability
+  ε + (1 − ε)/3 = 2/5.
+- The table's text for ExploitBot and PunisherBot was swapped so that each
+  name fits its behavior. As written, ExploitBot defected against opponents
+  that defect on CooperateBot, and PunisherBot defected against opponents that
+  cooperate with DefectBot. `exploit` now tests for exploitability against
+  `defect`, and `punish` tests for exploitation of `cooperate`. The table did
+  not specify PunisherBot's other branch. Both bots mirror otherwise.
+- "Mirror" always means simulating the opponent against the acting bot itself,
+  as `fair` does, and copying the result.
+- The budget that BudgetBurner spends is the sampled depth limit. Repeated
+  simulations at one level do not use it up, because each caller keeps its own
+  depth. Only nested simulations do. A simulation of the opponent would nest
+  only as deeply as the opponent chooses. `budget_burner` therefore simulates
+  itself, so that every match reaches the full depth with one call per level.
+  It never runs the opponent's code. Under the depth limit, it cannot reduce
+  an opponent's depth; it only costs time that grows linearly with the depth.
+  A future fuel or time budget would change its effect.
+- Every simulating baseline returns `C` when a simulation returns `Nothing`,
+  as `fair` already did. As a result, a depth-zero copy of any simulating
+  baseline cooperates with `defect` and looks exploitable. `exploit` therefore
+  defects against every baseline at depth one and against itself at every
+  positive depth. `exploit` and `fair` alternate by depth parity: at odd depths
+  `exploit` defects and `fair` cooperates, and at even positive depths the
+  roles reverse. The core tests record these outcomes.
 
 These descriptive public names are deliberate development feedback. Hiding
 their meaning behind neutral IDs would make this suite less useful for strategy
@@ -333,8 +375,10 @@ player A. Position is an engine-internal random-stream namespace that strategies
 cannot observe; the game and simulation interface are symmetric. A second block
 with the submission as B would therefore add random samples, not exercise a
 different strategic role. Version 2 replaces version 1's redundant second-seat
-block and makes the changed schedule and report schema explicit. It uses
-`p = 1/3` and permanent match-ID blocks:
+block and makes the changed schedule and report schema explicit. Version 3
+appends four baselines, extending the schedule to 80 matches. Match IDs 1--40
+and their samples are unchanged. It uses `p = 1/3` and permanent match-ID
+blocks:
 
 | Baseline | Match IDs |
 | --- | ---: |
@@ -342,6 +386,10 @@ block and makes the changed schedule and report schema explicit. It uses
 | `defect` | 11--20 |
 | `fair` | 21--30 |
 | `coin_toss` | 31--40 |
+| `epsilon_naive_fair` | 41--50 |
+| `exploit` | 51--60 |
+| `punish` | 61--70 |
+| `budget_burner` | 71--80 |
 
 The development depth master seed is
 `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` and
@@ -503,12 +551,12 @@ Validation should be deterministic where possible.
 `cabal run osgt -- baselines PATH` always returns exactly one JSON object. It has
 no human-output mode and no `--json` flag. Successful output uses this aggregate
 shape (one `results` item is shown here; a real successful response contains all
-four):
+eight):
 
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v2",
+  "baseline_set": "development-v3",
   "settings": {
     "repetitions_per_baseline": 10,
     "simulation_depth_stop_probability": "1/3"
@@ -1035,7 +1083,7 @@ cabal run osgt -- baselines PATH [--include-matches]
 ```
 
 It always emits one JSON object and always runs the complete
-`development-v2` registry described in Section 9. There is no `--json` flag,
+`development-v3` registry described in Section 9. There is no `--json` flag,
 human-output mode, baseline selector, or option for changing repetitions,
 randomness, depth, or limits. The fixed submission-compilation timeout is 30
 seconds, as is the timeout for each runner compiler or linker invocation. Each
@@ -1063,7 +1111,7 @@ submission with the runner's broader package access; it can only link the
 already restricted interface and object. The submission is compiled once for
 the entire suite.
 
-The command starts a fresh child process of that executable for each of the 40
+The command starts a fresh child process of that executable for each of the 80
 planned matches. A compilation, link, protocol, runtime, or timeout failure
 stops the suite immediately. It is reported distinctly with its phase and match
 context, while any completed aggregates and researcher-requested match records

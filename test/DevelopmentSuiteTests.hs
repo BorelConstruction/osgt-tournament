@@ -15,16 +15,20 @@ runDevelopmentSuiteTests :: IO ()
 runDevelopmentSuiteTests = do
   assertEqual "fixed repetitions" 10 developmentRepetitionsPerBaseline
   assertEqual "fixed depth stop probability" (1 / 3) developmentSimulationDepthStopProbability
-  assertEqual "development match count" 40 (length developmentMatches)
-  assertEqual "development match IDs" [1 .. 40] (map matchIdentifier developmentMatches)
+  assertEqual "development match count" 80 (length developmentMatches)
+  assertEqual "development match IDs" [1 .. 80] (map matchIdentifier developmentMatches)
   assertEqual
     "development match IDs are unique"
-    40
+    80
     (length (nub (map matchIdentifier developmentMatches)))
   assertBlock Cooperate 1
   assertBlock Defect 11
   assertBlock Fair 21
   assertBlock CoinToss 31
+  assertBlock EpsilonNaiveFair 41
+  assertBlock Exploit 51
+  assertBlock Punish 61
+  assertBlock BudgetBurner 71
 
 assertBlock :: BaselineName -> Integer -> IO ()
 assertBlock name firstIdentifier = do

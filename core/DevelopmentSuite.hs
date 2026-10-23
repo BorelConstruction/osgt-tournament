@@ -27,7 +27,7 @@ data DevelopmentMatch = DevelopmentMatch
   deriving (Eq, Show)
 
 developmentBaselineSetVersion :: String
-developmentBaselineSetVersion = "development-v2"
+developmentBaselineSetVersion = "development-v3"
 
 developmentRepetitionsPerBaseline :: Int
 developmentRepetitionsPerBaseline = 10
