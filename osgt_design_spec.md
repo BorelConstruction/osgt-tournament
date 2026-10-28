@@ -115,6 +115,18 @@ separately. Section 17 explains how the runner uses the seeds and ID to create
 the depth, bot A, and bot B random values. Commands should return structured
 output, preferably JSON, without putting secret seeds in normal results.
 
+The repository is developed and tested on Linux in the container defined in
+`.devcontainer/`. It starts from the official `haskell:9.10.3-bookworm` image
+(GHC 9.10.3 on Debian 12) and replaces the image's cabal-install 3.14.1.1 with
+3.16.1.0, because submission validation reads the `compiler-store-path` field
+of `cabal path`, which 3.14.1.1 does not print. These versions match the
+Windows development toolchain. The container runs as an ordinary user, so
+build outputs in the mounted repository belong to the developer, and a named
+volume keeps cabal's package index and compiled dependencies across rebuilds.
+A shared devcontainer that also hosts the strategy-generation repository should
+use the same base image and cabal version. Validation and baseline evaluation
+remain Windows-only until Linux process handling exists (Section 29).
+
 ## 5. Base Game
 
 Initial game: one-shot Prisoner's Dilemma.

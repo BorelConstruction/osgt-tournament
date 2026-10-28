@@ -24,6 +24,33 @@ cabal v2-run osgt-example
 The example uses fixed public test seeds. Do not use those seeds for a real
 tournament.
 
+## Develop in the Linux container
+
+`.devcontainer/` defines a Linux development container: Debian 12 with GHC
+9.10.3 and cabal-install 3.16.1.0. It requires Docker and the devcontainer CLI
+(the `@devcontainers/cli` npm package). On Windows, install both inside WSL and
+clone this repository into the WSL file system rather than under `/mnt/c`, so
+builds avoid slow cross-system file access and Windows line endings.
+
+From the repository root:
+
+```text
+devcontainer up --workspace-folder .
+devcontainer exec --workspace-folder . cabal build all
+devcontainer exec --workspace-folder . cabal test all
+devcontainer exec --workspace-folder . bash
+```
+
+The first `devcontainer up` builds the image and runs `cabal update`. After
+changing `.devcontainer/`, add `--remove-existing-container` to rebuild. The
+container runs as the user `dev`, so build outputs in the repository belong to
+the host user. Cabal's package index and compiled dependencies live in the
+Docker volume `osgt-tournament-cabal` and survive rebuilds.
+
+Submission validation and the development-baseline command do not run on Linux
+yet. Inside the container, both report the `error` status, and `cabal test all`
+skips their two integration test suites.
+
 ## Validate a submission
 
 The initial validator accepts one UTF-8 `.hs` file. The file may have any base

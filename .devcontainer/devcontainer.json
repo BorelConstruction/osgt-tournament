@@ -1,0 +1,10 @@
+{
+  "name": "osgt-tournament",
+  "build": { "dockerfile": "Dockerfile" },
+  "remoteUser": "dev",
+  // The package index and compiled dependencies persist across rebuilds.
+  "mounts": [
+    "source=osgt-tournament-cabal,target=/home/dev/.cabal,type=volume"
+  ],
+  "postCreateCommand": "cabal update"
+}
