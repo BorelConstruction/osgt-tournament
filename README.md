@@ -41,7 +41,7 @@ cabal run osgt -- validate path\to\strategy.hs --json --timeout-seconds 30
 ```
 
 The default compiler timeout is 30 seconds. An explicit timeout must be a
-positive whole number.
+positive whole number. JSON mode writes
 exactly one object to standard output:
 
 ```json
