@@ -13,6 +13,9 @@ not yet provide the full tournament command-line tool.
 ## Build and run
 
 The package requires GHC 8.8 or later (`base >= 4.13`) and Cabal.
+`cabal.project` fixes the Hackage index state, so every machine resolves the
+same library versions; `cabal v2-update` must have fetched a package list at
+least that recent.
 
 ```text
 cabal v2-update

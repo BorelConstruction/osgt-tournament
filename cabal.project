@@ -1,3 +1,7 @@
 packages: .
 
 write-ghc-environment-files: never
+
+-- Fixed Hackage snapshot: every machine and every later rebuild resolves the
+-- same library versions. Advance it deliberately and rerun the tests.
+index-state: hackage.haskell.org 2026-10-01T03:33:46Z

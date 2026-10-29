@@ -127,6 +127,16 @@ A shared devcontainer that also hosts the strategy-generation repository should
 use the same base image and cabal version. Validation and baseline evaluation
 remain Windows-only until Linux process handling exists (Section 29).
 
+`cabal.project` fixes the Hackage index state at 2026-10-01T03:33:46Z, so
+dependency resolution sees the same package versions and metadata revisions on
+every machine and in every later rebuild. This is the package list from which
+the Windows build was resolved. Without the pin, a machine with a newer package
+list resolves newer versions; the Linux container did so for three indirect
+dependencies (`base16`, `scientific`, and `tasty`). The direct dependency
+`crypton` is additionally fixed at exactly 1.1.4, because it implements the
+seed derivation and random-number generation of Section 17. Moving the index
+state forward is a deliberate change that requires rerunning the tests.
+
 ## 5. Base Game
 
 Initial game: one-shot Prisoner's Dilemma.
