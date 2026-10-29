@@ -278,7 +278,7 @@ buildRunner temporaryDirectory toolchain = do
             )
         )
     ProcessCompleted ExitSuccess standardOutput standardError -> do
-      let executable = temporaryDirectory </> "osgt-baseline-runner.exe"
+      let executable = temporaryDirectory </> "osgt-baseline-runner"
           compileDiagnostics = compilerDiagnostics standardOutput standardError
       linkResult <-
         runCapturedProcess

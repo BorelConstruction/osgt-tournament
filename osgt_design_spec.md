@@ -125,7 +125,7 @@ build outputs in the mounted repository belong to the developer, and a named
 volume keeps cabal's package index and compiled dependencies across rebuilds.
 A shared devcontainer that also hosts the strategy-generation repository should
 use the same base image and cabal version. Validation and baseline evaluation
-remain Windows-only until Linux process handling exists (Section 29).
+run on Linux only (Section 29).
 
 `cabal.project` fixes the Hackage index state at 2026-10-01T03:33:46Z, so
 dependency resolution sees the same package versions and metadata revisions on
@@ -1069,8 +1069,8 @@ Its adopted contract is:
   baseline while Safe Haskell and package trust remain enforced by the checker.
 - Compiler stdout and stderr are drained concurrently. The checker retains at
   most 1 MiB from each stream and reports truncation while continuing to drain
-  it, avoiding pipe deadlock. The submitted compile runs in a Windows process
-  job; a timeout terminates the compiler tree and removes the temporary files.
+  it, avoiding pipe deadlock. The submitted compile runs in its own process
+  group; a timeout kills the whole group and removes the temporary files.
 - A normal submitted compilation failure is classified with an independent
   compile of a small known-good bot under the same settings. If that probe passes,
   the source is `rejected`; if the probe fails, the checker reports `error`
@@ -1081,18 +1081,26 @@ Its adopted contract is:
   `timeout`. Exit codes are respectively 0, 1, 2, and 2. Warnings are retained
   but do not reject an otherwise valid submission.
 
-This implementation supports Windows only. Linux process containment will be
-designed if the generation host requires it. The Windows job and timeout are
-cleanup mechanisms, not a security sandbox: compilation has no OS-enforced
-filesystem, network, memory, or CPU isolation. Therefore the caller must put
-the checker in an external sandbox before compiling hostile input. Acceptance
-means only that parsing, imports, type checking, and the stated restrictions
-passed; it does not prove linking, termination, or correct behavior.
+This implementation runs on Linux and is developed and tested in the container
+of Section 4.2. Each compiler and match process starts as the leader of a new
+POSIX process group. When that process exits or its timeout expires, the
+checker sends SIGKILL to the whole group, so helper processes it started, such
+as a linker launched by GHC, cannot keep running or hold its output pipes open.
+A process that deliberately leaves the group, for example by starting a new
+session, escapes this cleanup. The earlier Windows implementation, which used
+Windows process jobs instead, is preserved as the git tag `windows-validator`.
+The process groups and timeout are cleanup mechanisms, not a security sandbox:
+compilation has no OS-enforced filesystem, network, memory, or CPU isolation.
+Therefore the caller must put the checker in an external sandbox before
+compiling hostile input. Acceptance means only that parsing, imports, type
+checking, and the stated restrictions passed; it does not prove linking,
+termination, or correct behavior.
 
-Exact dependency reproducibility is deferred until strategies are frozen. At
-that point the tournament process will select and record the compiler, rebuild
-the project, revalidate every frozen submission, and archive the Cabal plan and
-software versions. During strategy development the checker instead verifies
+Library versions are already fixed by the index state in `cabal.project`
+(Section 4.2). When strategies are frozen, the tournament process will also
+select and record the compiler, rebuild the project, revalidate every frozen
+submission, and archive the Cabal plan and software versions. During strategy
+development the checker instead verifies
 that Cabal's selected compiler matches the one that built the checker and uses
 that build's exact public package unit.
 
@@ -1140,8 +1148,9 @@ context, while any completed aggregates and researcher-requested match records
 remain in the response. No failure is converted to an action or score.
 
 This command is a development facility, not the completed hostile-code
-sandbox. Windows process jobs make timeouts and child-process cleanup reliable,
-but do not supply filesystem, network, CPU, or memory isolation. The caller must
+sandbox. Process groups make timeouts and child-process cleanup reliable for
+processes that stay in their group, but do not supply filesystem, network, CPU,
+or memory isolation. The caller must
 place the entire compile-and-run command in an external sandbox for hostile
 submissions. Later operating-system sandboxing should wrap the existing
 compiler and per-match process boundaries without changing the baseline or JSON

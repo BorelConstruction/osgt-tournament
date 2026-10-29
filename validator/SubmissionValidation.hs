@@ -21,7 +21,7 @@ module SubmissionValidation
 
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync, wait)
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, onException, try)
 import Control.Monad (filterM, unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
@@ -56,21 +56,23 @@ import System.Info
 #if MIN_VERSION_base(4,15,0)
   , fullCompilerVersion
 #endif
-  , os
   )
 import System.IO
   ( Handle
   , IOMode (ReadMode)
   , withBinaryFile
   )
+import System.IO.Error (isDoesNotExistError)
 import System.IO.Temp (withSystemTempDirectory)
+import System.Posix.Signals (sigKILL, signalProcessGroup)
+import System.Posix.Types (ProcessGroupID)
 import System.Process
   ( CreateProcess (..)
   , ProcessHandle
   , StdStream (CreatePipe)
+  , getPid
   , getProcessExitCode
   , proc
-  , terminateProcess
   , waitForProcess
   , withCreateProcess
   )
@@ -162,14 +164,6 @@ validateSubmission timeoutSeconds sourcePath = do
 -- this function so their accepted source language cannot drift apart.
 prepareSubmission :: FilePath -> IO (Either ValidationResult PreparedSubmission)
 prepareSubmission sourcePath
-  | os /= "mingw32" =
-      pure
-        ( Left
-            ( ValidationResult
-                ValidationError
-                ["submission validation is currently supported on Windows only"]
-            )
-        )
   | map toLower (takeExtension sourcePath) /= ".hs" =
       pure
         ( Left
@@ -634,8 +628,11 @@ ghcInternalPackageArguments
       ]
   | otherwise = []
 
--- | Run a command in a Windows process job, draining both output streams while
--- it runs and terminating the job if the configured timeout expires.
+-- | Run a command in its own process group, draining both output streams while
+-- it runs. When the command exits or the configured timeout expires, kill the
+-- whole group, so no process the command started (such as a linker launched by
+-- GHC) keeps running or holds the output pipes open. A process that
+-- deliberately leaves the group escapes this cleanup.
 runCapturedProcess
   :: Int
   -> FilePath
@@ -646,24 +643,10 @@ runCapturedProcess
 runCapturedProcess timeoutSeconds workingDirectory environment executable arguments =
   withCreateProcess processConfiguration $ \_ standardOutput standardError processHandle ->
     case (standardOutput, standardError) of
-      (Just outputHandle, Just errorHandle) ->
-        withAsync (captureHandle outputHandle) $ \outputReader ->
-          withAsync (captureHandle errorHandle) $ \errorReader -> do
-            exitCode <-
-              timeout
-                (secondsToMicroseconds timeoutSeconds)
-                (pollForProcessExit processHandle)
-            case exitCode of
-              Just completedExitCode -> do
-                output <- wait outputReader
-                errors <- wait errorReader
-                pure (ProcessCompleted completedExitCode output errors)
-              Nothing -> do
-                terminateProcess processHandle
-                _ <- waitForProcess processHandle
-                output <- wait outputReader
-                errors <- wait errorReader
-                pure (ProcessExceededTime output errors)
+      (Just outputHandle, Just errorHandle) -> do
+        processGroup <- requireProcessGroup processHandle
+        captureUntilExit processGroup processHandle outputHandle errorHandle
+          `onException` killProcessGroup processGroup
       _ -> ioError (userError "failed to create pipes for compiler output")
   where
     processConfiguration =
@@ -672,11 +655,49 @@ runCapturedProcess timeoutSeconds workingDirectory environment executable argume
         , env = Just environment
         , std_out = CreatePipe
         , std_err = CreatePipe
-        , use_process_jobs = True
+        , create_group = True
         }
+    captureUntilExit processGroup processHandle outputHandle errorHandle =
+      withAsync (captureHandle outputHandle) $ \outputReader ->
+        withAsync (captureHandle errorHandle) $ \errorReader -> do
+          exitCode <-
+            timeout
+              (secondsToMicroseconds timeoutSeconds)
+              (pollForProcessExit processHandle)
+          killProcessGroup processGroup
+          case exitCode of
+            Just completedExitCode -> do
+              output <- wait outputReader
+              errors <- wait errorReader
+              pure (ProcessCompleted completedExitCode output errors)
+            Nothing -> do
+              _ <- waitForProcess processHandle
+              output <- wait outputReader
+              errors <- wait errorReader
+              pure (ProcessExceededTime output errors)
 
--- On Windows, waiting directly for a CPU-bound child can block a non-threaded
--- runtime and prevent 'timeout' from firing. Polling keeps the wait interruptible.
+-- With create_group, the child leads a new process group whose ID is the
+-- child's process ID.
+requireProcessGroup :: ProcessHandle -> IO ProcessGroupID
+requireProcessGroup processHandle = do
+  processId <- getPid processHandle
+  case processId of
+    Just pid -> pure pid
+    Nothing -> ioError (userError "could not identify the child process group")
+
+-- | Send SIGKILL to every process in the group. A group whose processes have
+-- all exited no longer exists; that is the usual case after a clean exit.
+killProcessGroup :: ProcessGroupID -> IO ()
+killProcessGroup processGroup = do
+  outcome <- try (signalProcessGroup sigKILL processGroup)
+  case outcome of
+    Left exception
+      | isDoesNotExistError exception -> pure ()
+      | otherwise -> ioError exception
+    Right () -> pure ()
+
+-- Waiting directly for a CPU-bound child would block the non-threaded runtime
+-- and prevent 'timeout' from firing. Polling keeps the wait interruptible.
 pollForProcessExit :: ProcessHandle -> IO ExitCode
 pollForProcessExit processHandle = do
   exitCode <- getProcessExitCode processHandle

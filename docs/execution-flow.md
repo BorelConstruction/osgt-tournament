@@ -35,7 +35,7 @@ rendered as command-appropriate error output
 
 ### Shared preflight
 
-`prepareSubmission` requires Windows and a `.hs` path, accepts at most 1 MiB
+`prepareSubmission` requires a `.hs` path, accepts at most 1 MiB
 (reading one extra byte to detect oversize input), requires UTF-8, and rejects
 the literal sequence `{-#` anywhere in the text. It then locates this project
 from the checker executable rather than the caller's directory, selects the
@@ -43,8 +43,8 @@ matching GHC, and identifies the exact public API and private runner package
 units. Its successful result is a `PreparedSubmission` containing the original
 bytes, checker-relative project root, and `Toolchain`; it does
 not yet compile or execute the bot. See
-[`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L92-L105),
-[`prepareSubmission`](../validator/SubmissionValidation.hs#L160-L237), and the
+[`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L94-L107),
+[`prepareSubmission`](../validator/SubmissionValidation.hs#L162-L231), and the
 literal pragma scan in
 [`SubmissionPragmas.hs`](../validator/SubmissionPragmas.hs#L7-L33).
 
@@ -56,8 +56,8 @@ trust, no deferred type errors, and only `base` plus the public `GameAPI`
 package. The generated `CheckSubmission.hs` imports the copied `Submission.hs`
 and binds `Submission.submission` at type `GameAPI.Bot`. That makes GHC check the
 module name, export, and type without evaluating the value
-([`submissionWrapperSource`](../validator/SubmissionValidation.hs#L829-L841),
-[`runCompiler`](../validator/SubmissionValidation.hs#L556-L622)).
+([`submissionWrapperSource`](../validator/SubmissionValidation.hs#L850-L862),
+[`runCompiler`](../validator/SubmissionValidation.hs#L550-L616)).
 
 | Stage | `validate` | `baselines` |
 | --- | --- | --- |
@@ -76,7 +76,7 @@ The individual tool and compiler invocations are:
    only verifies the version; it reads no submission source and produces no
    build artifact. Package registration files supply the exact unit IDs used by
    later stages
-   ([`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L326-L410)).
+   ([`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L320-L404)).
 
 2. **Validation typecheck.** `validateSubmission` writes the submitted bytes as
    temporary `Submission.hs`, writes generated `CheckSubmission.hs`, and runs
@@ -86,7 +86,7 @@ The individual tool and compiler invocations are:
    files. Diagnostics feed the final `ValidationResult`; there is no later
    consumer and the temporary directory is removed. This is the end of a
    successful `validate` path
-   ([`validateSubmission`](../validator/SubmissionValidation.hs#L135-L158)).
+   ([`validateSubmission`](../validator/SubmissionValidation.hs#L137-L160)).
 
 3. **Conditional known-good probe.** If either primary submission compilation
    exits nonzero, `classifyCompilation` creates a separate `trusted-probe`
@@ -96,8 +96,8 @@ The individual tool and compiler invocations are:
    or timeout means the compiler/package environment is broken. A timeout in
    the primary compile is reported immediately and does not run the probe. Any
    probe artifacts are disposable and never enter a runner
-   ([`classifyCompilation`](../validator/SubmissionValidation.hs#L239-L295),
-   [`trustedProbeSource`](../validator/SubmissionValidation.hs#L843-L854)).
+   ([`classifyCompilation`](../validator/SubmissionValidation.hs#L233-L289),
+   [`trustedProbeSource`](../validator/SubmissionValidation.hs#L864-L875)).
 
 4. **Baseline submission object generation.** `compileAndRun` creates temporary
    `Submission.hs` and `CheckSubmission.hs`, then runs GHC `--make` with
@@ -120,7 +120,7 @@ The individual tool and compiler invocations are:
    ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L181-L278)).
 
 6. **Linking.** A separate GHC invocation reads `Main.o`, `Submission.o`, and
-   the installed libraries and writes `osgt-baseline-runner.exe`. A nonzero
+   the installed libraries and writes `osgt-baseline-runner`. A nonzero
    runner-object compile is reported as `link_error` with phase
    `runner_compile`; a nonzero linker exit is `link_error` with phase
    `link`. Either invocation can instead produce `timeout`. None of these
@@ -138,9 +138,10 @@ The individual tool and compiler invocations are:
 
 All GHC compilation and link calls on the baseline path have a fixed 30-second
 wall timeout; each match process has five seconds. `runCapturedProcess` drains
-bounded stdout/stderr concurrently and terminates the Windows process job on a
-timeout ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L124-L128),
-[`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L637-L711)).
+bounded stdout/stderr concurrently, starts each command in its own process
+group, and kills that group when the command exits or times out
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L124-L128),
+[`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L631-L732)).
 The toolchain setup commands also have 30-second timeouts, but a setup timeout
 is an initialization error, not a submission or match `timeout` status.
 These process boundaries provide timeouts and cleanup, not a filesystem,
@@ -283,7 +284,7 @@ cabal run osgt -- baselines test/submission-validation/fixtures/accept-always-co
 3. The command keeps `Submission.hi` and `Submission.o`, deletes both source
    files and both wrapper artifacts, copies the repository-controlled runner
    source as `Main.hs`, compiles it to `Main.o`, and links
-   `Main.o + Submission.o` into `osgt-baseline-runner.exe`.
+   `Main.o + Submission.o` into `osgt-baseline-runner`.
 4. The first plan value is `DevelopmentMatch Cooperate 1 (MatchId 1)`, so the
    parent starts the executable with `cooperate 1`. With the fixed development
    seed, `runMatch` samples depth 1. The submission returns `C`, the cooperate

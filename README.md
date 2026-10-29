@@ -50,9 +50,9 @@ container runs as the user `dev`, so build outputs in the repository belong to
 the host user. Cabal's package index and compiled dependencies live in the
 Docker volume `osgt-tournament-cabal` and survive rebuilds.
 
-Submission validation and the development-baseline command do not run on Linux
-yet. Inside the container, both report the `error` status, and `cabal test all`
-skips their two integration test suites.
+Submission validation and the development-baseline command run in the
+container, and `cabal test all` runs all three test suites, including the
+integration suites for those two commands.
 
 ## Validate a submission
 
@@ -65,9 +65,9 @@ Run it from this repository so it can use the public API package built by the
 same Cabal project:
 
 ```text
-cabal run osgt -- validate path\to\strategy.hs
-cabal run osgt -- validate path\to\strategy.hs --json
-cabal run osgt -- validate path\to\strategy.hs --json --timeout-seconds 30
+cabal run osgt -- validate path/to/strategy.hs
+cabal run osgt -- validate path/to/strategy.hs --json
+cabal run osgt -- validate path/to/strategy.hs --json --timeout-seconds 30
 ```
 
 The default compiler timeout is 30 seconds. An explicit timeout must be a
@@ -96,9 +96,13 @@ string or character literals, and malformed text. Thus no source pragma of any
 kind, including `LANGUAGE`, is permitted; submissions cannot request language
 extensions.
 
-This first validator is **Windows-only**. It gives the compiler a wall-clock
-timeout and uses a Windows process job so termination includes compiler child
-processes. It does not impose a memory or CPU limit and does not provide an
+The validator runs on **Linux**; use the container above on other systems. The
+last Windows version is the git tag `windows-validator`. The validator gives
+the compiler a wall-clock timeout and starts it in its own process group. When
+the compiler exits or times out, the validator kills the whole group, so
+termination includes compiler child processes. A process that deliberately
+leaves the group, for example by starting a new session, escapes this cleanup.
+The validator does not impose a memory or CPU limit and does not provide an
 operating-system sandbox. In particular, acceptance establishes parsing,
 imports, type checking, and the listed compilation restrictions only. It does
 not establish linking, termination, runtime safety, or correct bot behavior.
@@ -110,7 +114,7 @@ Compile and evaluate a submission against every registered development
 baseline with:
 
 ```text
-cabal run osgt -- baselines path\to\strategy.hs
+cabal run osgt -- baselines path/to/strategy.hs
 ```
 
 The command always writes exactly one JSON object to standard output. There is
@@ -120,7 +124,7 @@ individual completed-match records as well as the default aggregates once the
 command reaches match execution:
 
 ```text
-cabal run osgt -- baselines path\to\strategy.hs --include-matches
+cabal run osgt -- baselines path/to/strategy.hs --include-matches
 ```
 
 Development suite `development-v3` always runs all eight public baselines:
@@ -216,7 +220,7 @@ and object files. Each match runs the resulting executable in a new child
 process.
 
 This command is for development feedback, not safe execution of hostile code.
-Its process jobs and wall-clock limits provide cleanup, not full filesystem,
+Its process groups and wall-clock limits provide cleanup, not full filesystem,
 network, memory, or CPU isolation. Put the whole command in an external sandbox
 when compiling or running an untrusted submission.
 
