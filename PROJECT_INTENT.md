@@ -92,7 +92,7 @@ requires settling the precise interface between the repositories.
 | Execution limits | We use a randomly chosen simulation-depth limit. General CPU, memory, wall-clock, and total-call limits remain open. |
 | Sandboxing | How is the intended access restriction enforced for submitted strategies? [AK: since bots are passed as compiled programs, this is up to the strategy-generating library.] |
 | Randomness | We provide bounded random integers to bots and make matches repeatable from private tournament seeds. We have not decided whether bots need any other random input. |
-| Tournament and feedback | Which baselines, pairing rules, repetitions, scoring rules, and result formats are used? |
+| Tournament and feedback | Development uses a fixed set of visible baselines. The final tournament is a round-robin among the submitted strategies only, and a failed run counts as D. Held-out opponents and the final repetition count remain open. |
 
 This table distinguishes adopted choices from the remaining design work. The
 presence of a method in the reading list does not by itself establish that
@@ -112,8 +112,10 @@ method as the tournament's execution semantics.
   randomness. It assigns a public ID to every planned match before execution.
   Reusing the same seeds, ID, settings, and bots repeats the same match. Normal
   results and logs do not contain secret seeds.
-- Runtime errors remain errors. Only the two final bot actions affect the
-  payoff.
+- Runtime errors remain errors in every log. Only the two final bot actions
+  affect the payoff. In the tournament, a final bot run that raises an error,
+  times out, or crashes is scored as if it had played D.
+- The final tournament is a round-robin among the submitted strategies.
 - The current package setup prevents the example submissions from importing
   private runner functions. Full checking and isolation of untrusted
   submissions remain future work.

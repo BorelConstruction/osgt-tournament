@@ -10,6 +10,7 @@ license:            NONE
 maintainer:         SPAR project maintainers
 data-files:
     test/submission-benchmarks/fixtures/*.hs
+    test/submission-tournament/fixtures/*.hs
     test/submission-validation/fixtures/*.hs
 
 extra-source-files:
@@ -38,6 +39,8 @@ library runner-internal
       Randomness
       Simulation
       Strategy
+      Tournament
+      TournamentChild
       TournamentSeeds
       UniformSampling
   build-depends:
@@ -82,11 +85,14 @@ executable osgt
   other-modules:
       SubmissionBenchmarks
       SubmissionPragmas
+      SubmissionTournament
       SubmissionValidation
+      TournamentConfig
   build-depends:
       aeson >=2.0 && <2.3
     , async >=2.2 && <2.3
     , bytestring >=0.10.8 && <0.13
+    , crypton ==1.1.4
     , directory >=1.3 && <1.4
     , filepath >=1.4 && <1.6
     , osgt-tournament
@@ -112,6 +118,7 @@ test-suite core-tests
   other-modules:
       BaselinesTests
       DevelopmentSuiteTests
+      TournamentTests
   build-depends:
       osgt-tournament
     , runner-internal
@@ -135,6 +142,25 @@ test-suite submission-validation-tests
   build-tool-depends:
       osgt-tournament:osgt
     , osgt-tournament:osgt-validation-hook
+
+test-suite submission-tournament-tests
+  import:           common-settings
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test/submission-tournament
+  main-is:          Main.hs
+  other-modules:    Paths_osgt_tournament
+  autogen-modules:  Paths_osgt_tournament
+  build-depends:
+      aeson >=2.0 && <2.3
+    , bytestring >=0.10.8 && <0.13
+    , containers >=0.6 && <0.8
+    , directory >=1.3 && <1.4
+    , filepath >=1.4 && <1.6
+    , process >=1.6.13 && <1.7
+    , temporary >=1.3 && <1.4
+    , text >=1.2 && <2.2
+  build-tool-depends:
+      osgt-tournament:osgt
 
 test-suite submission-benchmarks-tests
   import:           common-settings

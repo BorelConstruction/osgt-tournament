@@ -95,19 +95,16 @@ Responsibilities:
 
 The Python repository should call the Haskell repository through a small stable command-line interface.
 
-The implemented development commands are:
+The implemented commands are:
 
 ```text
 cabal run osgt -- validate <strategy-file> [--json] [--timeout-seconds N]
 cabal run osgt -- baselines <strategy-file> [--include-matches]
+cabal run osgt -- tournament <config-file> --seeds-file <path> --output-dir <directory>
 ```
 
-Possible later tournament commands include:
-
-```text
-run-match <strategy-a> <strategy-b> <match-config>
-run-tournament <strategy-directory> <tournament-config>
-```
+The first two support strategy development; Section 31 describes the
+tournament command.
 
 The public match settings contain a `MatchId` and the simulation-depth stop
 probability. We pass the two secret tournament seeds to the match runner
@@ -124,8 +121,8 @@ Windows development toolchain. The container runs as an ordinary user, so
 build outputs in the mounted repository belong to the developer, and a named
 volume keeps cabal's package index and compiled dependencies across rebuilds.
 A shared devcontainer that also hosts the strategy-generation repository should
-use the same base image and cabal version. Validation and baseline evaluation
-run on Linux only (Section 29).
+use the same base image and cabal version. Validation, baseline evaluation,
+and tournaments run on Linux only (Section 29).
 
 `cabal.project` fixes the Hackage index state at 2026-10-01T03:33:46Z, so
 dependency resolution sees the same package versions and metadata revisions on
@@ -791,6 +788,9 @@ The final tournament must not provide revision opportunities to the generating L
 
 This keeps strategy-generation capability separate from repeated adaptation across meta-rounds.
 
+Section 31 records the implemented tournament. For now it includes only the
+submitted strategies; reference strategies (step 2) do not take part.
+
 ## 20. Primary Metrics
 
 At minimum, compute:
@@ -914,6 +914,12 @@ either master seed, a depth seed, or a bot key. Store the two masters only in th
 private archive described in Section 17. The public `match_id` connects a log
 row to one entry in the fixed match list.
 
+Section 31 lists the fields that the tournament command writes. Settings that
+are the same for every match, such as the stop probability and the randomness
+format version, appear once in the run's summary. The configuration and the
+written match list identify the match list, so there is no separate version
+number. Simulation-call counts are not recorded yet.
+
 ## 25. Repository Layout
 
 Suggested strategy-generation repository:
@@ -964,12 +970,15 @@ Resolve these before freezing the main experiment.
 1. Exact Haskell strategy type signature.
 2. Exact opponent-simulation API.
 3. General CPU, memory, and wall-clock limits beyond the adopted nesting cap.
+   The tournament's per-run wall-clock limit is in Section 31; CPU and memory
+   limits remain open.
 4. Whether the experiment needs random inputs beyond the adopted depth stream and bounded-integer bot sampler.
 5. Sandbox restrictions.
 6. Held-out reference strategies.
 7. LLM iteration budget.
 8. Number of strategy samples per model.
-9. Final-tournament scoring procedure.
+9. Final-tournament scoring procedure. The initial procedure is adopted in
+   Section 31.
 
 ### Can be decided after the initial pilot
 
@@ -1155,3 +1164,105 @@ place the entire compile-and-run command in an external sandbox for hostile
 submissions. Later operating-system sandboxing should wrap the existing
 compiler and per-match process boundaries without changing the baseline or JSON
 contracts.
+
+## 31. Tournament Command
+
+The adopted command is:
+
+```text
+cabal run osgt -- tournament CONFIG --seeds-file PATH --output-dir DIRECTORY
+```
+
+It plays one round-robin among the strategies listed in a JSON configuration
+and writes its results to a new output directory. The README gives the file
+formats in full. The adopted rules are listed below.
+
+**Participants and pairings.** Only the configured strategies play. The
+development baselines and the held-out reference strategies of Section 10 do
+not take part. Each pair of different strategies plays `repetitions_per_pair`
+matches. When `include_self_play` is true, each strategy also plays that many
+matches against its own copy. Cooperation with an exact copy is a central test
+of simulation-based strategies, so the recommended setting is `true`. Bots
+cannot observe their position (Section 9), so each pair appears once. The
+strategy listed first in the configuration plays A.
+
+**Configuration.** The configuration must state every setting that affects
+matches or scores: the repetitions per pair, the depth stop probability as an
+exact fraction, self-play, and the per-run time limit. It has no defaults and
+rejects unknown fields. Strategy IDs must be unique, and relative paths are
+read from the configuration file's directory.
+
+**Match list.** Match IDs run from 1 in pair order and then repetition order,
+so the list depends only on the configuration. The command writes it to
+`match-list.jsonl` before compiling anything. The rules of Section 17 still
+apply: generate the master seeds after the configuration is final, and never
+reuse them for other matches.
+
+**Compilation.** Every strategy is compiled once to object code under the
+restrictions of Section 29. All submissions declare `module Submission`, so
+each is compiled as its own package unit, `osgt-submission-sK`, where K is
+its zero-based position in the configuration. Their symbols therefore differ,
+and one runner can link all of them. The units are registered in a scratch
+package database. A generated `Main` imports each unit's `Submission` by
+package name and passes the bots to `TournamentChild.runTournamentChild`. As
+in Section 30, the submitted source and the type-check wrapper are removed
+before the runner is compiled with access to the private runner package.
+Generated code names strategies only by position. If any strategy fails to
+compile, no match is played. The status is then `compile_error`, the exit
+code is 1, and the configuration must change, which changes the match list.
+
+**Execution.** Matches run one at a time. For each match, the parent samples
+the depth from the depth master seed and the match ID with the function that
+`runMatch` uses, and derives each position's bot seed. It then performs the
+two final bot runs in separate fresh child processes. On standard input it
+sends each child only that run's acting and opposing positions, the depth, and
+the bot seed. No child process holds a master seed, and no bot seed appears in
+a process argument list. Both `runMatch` and the child call
+`Match.runFinalBot`, so splitting a match into two processes gives the same
+actions. A core test checks this.
+
+Each run has its own wall-clock limit of `run_timeout_seconds`, which includes
+process start-up. Separate processes give a failure to one run while the other
+run still produces its action, which the scoring rule needs. For the same pair
+of bots, a per-run limit of the same length is never stricter than the
+development suite's 5-second limit per match.
+
+**Failures.** A run that throws an exception is `error`. This includes an
+exception raised by a bot it simulated, because `simulate` does not catch
+exceptions. A run that exceeds its limit is `timeout`. A child that exits
+abnormally without a response is `crashed`. Before the first match, the
+command checks that the runner refuses a malformed request correctly, so a
+later abnormal exit can be attributed to the bot run. A malformed runner
+response, or any other failure of the tournament itself, stops play. That
+failure gets status `error` and exit code 2 and is never scored.
+
+**Scoring.** A failed run is scored as if the bot had played `D`. With
+Prisoner's Dilemma payoffs, no bot gains by failing, because a failure scores
+exactly like `D`. No bot gains by making its opponent's run fail, because an
+opponent's `D` never pays more than its `C`. Each row of `matches.jsonl` keeps
+the failure visible through `status_x`, a null `action_x`, and
+`failure_detail_x`, beside `scored_action_x` and `payoff_x`.
+
+A strategy's total payoff adds up its payoff from every match. In a match
+against its own copy, it receives the mean of the two positions' payoffs, so
+its copy counts as one opponent. The summary also reports the mean payoff per
+match and counts of runs by outcome.
+
+One alternative was considered for later: `simulate` could catch exceptions
+and return a distinguishable result, and a failed final run could then score
+0. It was not adopted, because it changes the strategy API and the scoring
+rule at the same time.
+
+**Records.** `summary.json`, which the command also prints, records the
+status, the compiler, the randomness format version (Section 17.2), the
+settings, and each strategy's configured path, source SHA-256, and compile
+result. It does not record git commits or the Cabal plan. Archive those
+separately as Section 17.5 requires. Running the same configuration with the
+same seeds and software repeats every depth and action, except for runs that
+finish close to their wall-clock limit.
+
+**Limitations.** The command imposes no memory or CPU limit, and wall-clock
+timing depends on machine load, which running one process at a time reduces.
+It does not count simulation calls (Section 24). It cannot run matches in
+parallel or resume an interrupted tournament. As with Section 30, run the
+whole command in an external sandbox for untrusted submissions.

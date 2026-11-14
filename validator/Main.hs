@@ -10,6 +10,12 @@ import SubmissionBenchmarks
   , infrastructureErrorReport
   , runBaselines
   )
+import SubmissionTournament
+  ( encodeTournamentReport
+  , runTournament
+  , tournamentErrorReport
+  , tournamentExitCode
+  )
 import SubmissionValidation
   ( ValidationResult (..)
   , ValidationStatus (..)
@@ -39,6 +45,7 @@ main = do
   arguments <- getArgs
   case arguments of
     "baselines" : baselineArguments -> runBaselinesCommand baselineArguments
+    "tournament" : tournamentArguments -> runTournamentCommand tournamentArguments
     _ -> runValidationCommand arguments
 
 runValidationCommand :: [String] -> IO ()
@@ -91,6 +98,49 @@ parseBaselinesArguments _ = Left "expected one submission path"
 
 baselinesUsage :: String
 baselinesUsage = "usage: osgt baselines PATH [--include-matches]"
+
+-- | Always print exactly one JSON report, as the baselines command does.
+runTournamentCommand :: [String] -> IO ()
+runTournamentCommand arguments = do
+  report <-
+    case parseTournamentArguments arguments of
+      Left message ->
+        pure (tournamentErrorReport "arguments" [message ++ "; " ++ tournamentUsage])
+      Right (configPath, seedsPath, outputDirectory) -> do
+        outcome <- try (runTournament configPath seedsPath outputDirectory)
+        case outcome of
+          Left exception ->
+            pure
+              ( tournamentErrorReport
+                  "infrastructure"
+                  [ "tournament failed: "
+                      ++ displayException (exception :: SomeException)
+                  ]
+              )
+          Right result -> pure result
+  LBS8.putStrLn (encodeTournamentReport report)
+  exitWith (tournamentExitCode report)
+
+-- | Accept the configuration path followed by both required options, in
+-- either order.
+parseTournamentArguments :: [String] -> Either String (FilePath, FilePath, FilePath)
+parseTournamentArguments (configPath : options)
+  | take 1 configPath == "-" = Left "expected the configuration path first"
+  | otherwise = collect Nothing Nothing options
+  where
+    collect (Just seedsPath) (Just outputDirectory) [] =
+      Right (configPath, seedsPath, outputDirectory)
+    collect Nothing outputDirectory ("--seeds-file" : value : rest) =
+      collect (Just value) outputDirectory rest
+    collect seedsPath Nothing ("--output-dir" : value : rest) =
+      collect seedsPath (Just value) rest
+    collect _ _ [] = Left "both --seeds-file and --output-dir are required"
+    collect _ _ (option : _) = Left ("unexpected or repeated argument: " ++ option)
+parseTournamentArguments [] = Left "expected a tournament configuration path"
+
+tournamentUsage :: String
+tournamentUsage =
+  "usage: osgt tournament CONFIG --seeds-file PATH --output-dir DIRECTORY"
 
 runCommand :: Command -> IO ValidationResult
 runCommand command = do

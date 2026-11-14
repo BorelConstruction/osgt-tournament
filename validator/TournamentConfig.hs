@@ -1,0 +1,223 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | Reading the two inputs a researcher prepares for a tournament: the JSON
+-- configuration, which fixes the strategies and every setting that affects
+-- matches or scores, and the file holding the two secret master seeds.
+module TournamentConfig
+  ( TournamentConfig (..)
+  , StrategyEntry (..)
+  , readTournamentConfig
+  , readTournamentSeeds
+  , rationalText
+  ) where
+
+import Control.Exception (IOException, try)
+import Data.Aeson (Value, eitherDecodeStrict', withObject, (.:))
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KeyMap
+import Data.Aeson.Types (Object, Parser, parseEither)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BS8
+import Data.Char (isAsciiLower, isAsciiUpper, isDigit, isSpace)
+import Data.List (intercalate, nub, sort, stripPrefix)
+import Data.Ratio (denominator, numerator, (%))
+import System.Directory (makeAbsolute)
+import System.FilePath (takeDirectory, (</>))
+import TournamentSeeds
+  ( TournamentSeeds (..)
+  , parseBotMasterSeedHex
+  , parseDepthMasterSeedHex
+  )
+
+-- | Settings that determine a tournament's matches and scores. The file must
+-- state every one of them; there are no defaults.
+data TournamentConfig = TournamentConfig
+  { configRepetitionsPerPair :: !Int
+  , configStopProbability :: !Rational
+  , configIncludeSelfPlay :: !Bool
+  , -- | Wall-clock limit for one final bot run, including process start-up.
+    configRunTimeoutSeconds :: !Int
+  , -- | Strategies in configuration order, which fixes the match list.
+    configStrategies :: [StrategyEntry]
+  }
+
+data StrategyEntry = StrategyEntry
+  { strategyId :: !String
+  , -- | The path as written in the configuration, reported in the summary.
+    strategyConfiguredPath :: !FilePath
+  , -- | The path resolved against the configuration file's directory.
+    strategySourcePath :: !FilePath
+  }
+
+data RawConfig = RawConfig
+  { rawRepetitionsPerPair :: Int
+  , rawStopProbability :: String
+  , rawIncludeSelfPlay :: Bool
+  , rawRunTimeoutSeconds :: Int
+  , rawStrategies :: [(String, FilePath)]
+  }
+
+-- | Read and check a configuration file. Relative strategy paths are resolved
+-- against the directory that contains the configuration file.
+readTournamentConfig :: FilePath -> IO (Either String TournamentConfig)
+readTournamentConfig configPath = do
+  readResult <- try (BS.readFile configPath)
+  case readResult of
+    Left exception ->
+      pure
+        ( Left
+            ( "could not read the tournament configuration: "
+                ++ show (exception :: IOException)
+            )
+        )
+    Right bytes ->
+      case eitherDecodeStrict' bytes >>= parseEither parseRawConfig of
+        Left message ->
+          pure (Left ("invalid tournament configuration: " ++ message))
+        Right raw ->
+          case checkRawConfig raw of
+            Left message ->
+              pure (Left ("invalid tournament configuration: " ++ message))
+            Right stopProbability -> do
+              configDirectory <- takeDirectory <$> makeAbsolute configPath
+              pure
+                ( Right
+                    TournamentConfig
+                      { configRepetitionsPerPair = rawRepetitionsPerPair raw
+                      , configStopProbability = stopProbability
+                      , configIncludeSelfPlay = rawIncludeSelfPlay raw
+                      , configRunTimeoutSeconds = rawRunTimeoutSeconds raw
+                      , configStrategies =
+                          [ StrategyEntry
+                              { strategyId = identifier
+                              , strategyConfiguredPath = path
+                              , strategySourcePath = configDirectory </> path
+                              }
+                          | (identifier, path) <- rawStrategies raw
+                          ]
+                      }
+                )
+
+-- | Parse the configuration's JSON shape. Unknown fields are rejected so that
+-- a misspelled setting cannot be silently ignored.
+parseRawConfig :: Value -> Parser RawConfig
+parseRawConfig =
+  withObject "tournament configuration" $ \fields -> do
+    requireOnlyFields
+      [ "repetitions_per_pair"
+      , "simulation_depth_stop_probability"
+      , "include_self_play"
+      , "run_timeout_seconds"
+      , "strategies"
+      ]
+      fields
+    strategyValues <- fields .: "strategies"
+    RawConfig
+      <$> fields .: "repetitions_per_pair"
+      <*> fields .: "simulation_depth_stop_probability"
+      <*> fields .: "include_self_play"
+      <*> fields .: "run_timeout_seconds"
+      <*> mapM parseStrategy strategyValues
+
+parseStrategy :: Value -> Parser (String, FilePath)
+parseStrategy =
+  withObject "strategy" $ \fields -> do
+    requireOnlyFields ["id", "path"] fields
+    (,) <$> fields .: "id" <*> fields .: "path"
+
+requireOnlyFields :: [Key.Key] -> Object -> Parser ()
+requireOnlyFields allowed fields =
+  case filter (`notElem` allowed) (KeyMap.keys fields) of
+    [] -> pure ()
+    unknown ->
+      fail
+        ( "unknown field(s): "
+            ++ intercalate ", " (map (show . Key.toString) unknown)
+        )
+
+-- | Check the values that JSON types alone cannot constrain, and return the
+-- parsed stop probability.
+checkRawConfig :: RawConfig -> Either String Rational
+checkRawConfig raw
+  | rawRepetitionsPerPair raw < 1 =
+      Left "repetitions_per_pair must be at least 1"
+  | rawRunTimeoutSeconds raw < 1
+      || rawRunTimeoutSeconds raw > maxBound `div` 1000000 =
+      Left "run_timeout_seconds must be a positive whole number"
+  | null identifiers =
+      Left "strategies must list at least one strategy"
+  | not (rawIncludeSelfPlay raw) && length identifiers < 2 =
+      Left "without self-play, a tournament needs at least two strategies"
+  | any (not . validIdentifier) identifiers =
+      Left
+        "each strategy id must be 1 to 128 characters long and use only letters, digits, '.', '_', or '-'"
+  | length (nub identifiers) /= length identifiers =
+      Left "strategy ids must be unique"
+  | any (null . snd) (rawStrategies raw) =
+      Left "each strategy must have a nonempty path"
+  | otherwise = parseProbability (rawStopProbability raw)
+  where
+    identifiers = map fst (rawStrategies raw)
+
+validIdentifier :: String -> Bool
+validIdentifier identifier =
+  not (null identifier)
+    && length identifier <= 128
+    && all allowed identifier
+  where
+    allowed character =
+      isAsciiLower character
+        || isAsciiUpper character
+        || isDigit character
+        || character `elem` ("._-" :: String)
+
+-- | Read an exact probability written as @"n/d"@ (or a whole @"1"@). Decimal
+-- notation is refused so the configured value is never rounded.
+parseProbability :: String -> Either String Rational
+parseProbability text =
+  case break (== '/') text of
+    (numeratorText, '/' : denominatorText) -> fromParts numeratorText denominatorText
+    (numeratorText, _) -> fromParts numeratorText "1"
+  where
+    fromParts numeratorText denominatorText =
+      case (readDigits numeratorText, readDigits denominatorText) of
+        (Just top, Just bottom)
+          | top > 0 && top <= bottom -> Right (top % bottom)
+        _ ->
+          Left
+            "simulation_depth_stop_probability must be a fraction \"n/d\" with 0 < n/d <= 1"
+    readDigits value
+      | not (null value) && all isDigit value = Just (read value :: Integer)
+      | otherwise = Nothing
+
+rationalText :: Rational -> String
+rationalText value =
+  show (numerator value) ++ "/" ++ show (denominator value)
+
+-- | Read the two secret master seeds from a file with exactly two lines,
+-- @depth=@ and @bot=@, each followed by 64 hexadecimal digits, in either
+-- order. This is the format that the README's generation command prints.
+-- Error messages never quote the file's contents.
+readTournamentSeeds :: FilePath -> IO (Either String TournamentSeeds)
+readTournamentSeeds seedsPath = do
+  readResult <- try (BS.readFile seedsPath)
+  pure $
+    case readResult of
+      Left exception ->
+        Left ("could not read the seeds file: " ++ show (exception :: IOException))
+      Right bytes -> parseSeedsText (BS8.unpack bytes)
+
+parseSeedsText :: String -> Either String TournamentSeeds
+parseSeedsText text =
+  case sort (filter (not . null) (map trimEnd (lines text))) of
+    [botLine, depthLine]
+      | Just botHex <- stripPrefix "bot=" botLine
+      , Just depthHex <- stripPrefix "depth=" depthLine ->
+          TournamentSeeds
+            <$> parseDepthMasterSeedHex depthHex
+            <*> parseBotMasterSeedHex botHex
+    _ ->
+      Left
+        "the seeds file must contain exactly two lines: depth= and bot=, each followed by 64 hexadecimal digits"
+  where
+    trimEnd = reverse . dropWhile isSpace . reverse

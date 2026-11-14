@@ -10,6 +10,11 @@ module Match
   , MatchConfig (..)
   , MatchResult (..)
   , runMatch
+  , BotPosition (..)
+  , BotSeed
+  , sampleMatchDepth
+  , matchBotSeed
+  , runFinalBot
   ) where
 
 import BotRandomness (seedBotGenerator)
@@ -21,6 +26,7 @@ import Strategy (Bot)
 import TournamentSeeds
   ( BotMasterSeed
   , BotPosition (BotA, BotB)
+  , BotSeed
   , DepthMasterSeed
   , MatchId (..)
   , TournamentSeeds (..)
@@ -67,17 +73,18 @@ runMatch
   -> Bot
   -> IO MatchResult
 runMatch tournamentSeeds config botA botB = do
-  sampledSimulationDepth <- evaluate sampledDepth
-  (actionA, _) <-
-    runBot
+  sampledSimulationDepth <-
+    evaluate (sampleMatchDepth tournamentSeeds config)
+  actionA <-
+    runFinalBot
       sampledSimulationDepth
-      (seedBotGenerator botSeedA)
+      (matchBotSeed tournamentSeeds config BotA)
       botA
       botB
-  (actionB, _) <-
-    runBot
+  actionB <-
+    runFinalBot
       sampledSimulationDepth
-      (seedBotGenerator botSeedB)
+      (matchBotSeed tournamentSeeds config BotB)
       botB
       botA
   let (payoffA, payoffB) = payoff actionA actionB
@@ -91,22 +98,41 @@ runMatch tournamentSeeds config botA botB = do
       , matchPayoffA = evaluatedPayoffA
       , matchPayoffB = evaluatedPayoffB
       }
-  where
-    (sampledDepth, _) =
-      sampleGeometric
+
+-- | Choose the match's maximum simulation depth from the depth master seed and
+-- the public match ID. Both final bot runs of the match use this one value.
+sampleMatchDepth :: TournamentSeeds -> MatchConfig -> Integer
+sampleMatchDepth tournamentSeeds config =
+  fst
+    ( sampleGeometric
         (matchSimulationDepthStopProbability config)
         (seedDepthGenerator depthSeed)
+    )
+  where
     depthSeed =
       deriveDepthSeed
         (tournamentDepthMasterSeed tournamentSeeds)
         (matchId config)
-    botSeedA =
-      deriveBotSeed
-        (tournamentBotMasterSeed tournamentSeeds)
-        (matchId config)
-        BotA
-    botSeedB =
-      deriveBotSeed
-        (tournamentBotMasterSeed tournamentSeeds)
-        (matchId config)
-        BotB
+
+-- | Calculate the secret seed of the bot that plays in the given position.
+matchBotSeed :: TournamentSeeds -> MatchConfig -> BotPosition -> BotSeed
+matchBotSeed tournamentSeeds config =
+  deriveBotSeed
+    (tournamentBotMasterSeed tournamentSeeds)
+    (matchId config)
+
+-- | Perform one of a match's two final bot runs: the acting bot chooses its
+-- scored action against its opponent, using the match's sampled depth and the
+-- seed of the acting bot's position. 'runMatch' performs both runs in one
+-- process; the tournament performs each in its own child process, and both
+-- paths call this function, so they produce the same actions. If bot code
+-- throws an exception, the caller receives it.
+runFinalBot :: Integer -> BotSeed -> Bot -> Bot -> IO Action
+runFinalBot sampledSimulationDepth botSeed actingBot opponentBot = do
+  (action, _) <-
+    runBot
+      sampledSimulationDepth
+      (seedBotGenerator botSeed)
+      actingBot
+      opponentBot
+  pure action

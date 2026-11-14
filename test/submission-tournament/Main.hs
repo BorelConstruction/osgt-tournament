@@ -1,0 +1,539 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+module Main (main) where
+
+import Control.Exception
+  ( SomeException
+  , displayException
+  , throwIO
+  , try
+  )
+import Control.Monad (forM_, unless, when)
+import Data.Aeson
+  ( Value (Array, Object, String)
+  , eitherDecodeStrict'
+  , encode
+  , object
+  , toJSON
+  , withObject
+  , (.:)
+  , (.=)
+  )
+import qualified Data.Aeson.Key as Key
+import qualified Data.Aeson.KeyMap as KeyMap
+import Data.Aeson.Types (Parser, parseEither)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BS8
+import qualified Data.ByteString.Lazy as LBS
+import Data.Foldable (toList)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import Data.Text (Text)
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
+import Paths_osgt_tournament (getDataFileName)
+import System.Directory
+  ( createDirectory
+  , doesFileExist
+  , findExecutable
+  , listDirectory
+  , makeAbsolute
+  )
+import System.Exit (ExitCode (ExitFailure, ExitSuccess), exitFailure)
+import System.FilePath ((</>))
+import System.IO (hPutStrLn, stderr)
+import System.IO.Temp (withSystemTempDirectory)
+import System.Process (proc, readCreateProcessWithExitCode)
+
+data TestContext = TestContext
+  { osgtExecutable :: FilePath
+  }
+
+data CommandResult = CommandResult
+  { commandExitCode :: ExitCode
+  , commandReport :: Value
+  , commandStandardOutput :: String
+  , commandStandardError :: String
+  }
+
+-- | One line of matches.jsonl, minus fields that need no checking.
+data MatchRow = MatchRow
+  { rowMatchId :: Int
+  , rowStrategyA :: Text
+  , rowStrategyB :: Text
+  , rowDepth :: Integer
+  , rowStatusA :: Text
+  , rowStatusB :: Text
+  , rowActionA :: Maybe Text
+  , rowActionB :: Maybe Text
+  , rowScoredA :: Text
+  , rowScoredB :: Text
+  , rowPayoffA :: Int
+  , rowPayoffB :: Int
+  , rowDetailA :: Maybe Text
+  , rowDetailB :: Maybe Text
+  , rowRuntimeA :: Integer
+  , rowRuntimeB :: Integer
+  }
+  deriving (Eq, Show)
+
+-- These public values exist only for tests. A real tournament generates new
+-- secret seeds. Their distinct patterns make leak checks unambiguous.
+depthSeedHex :: String
+depthSeedHex = concat (replicate 4 "0f1e2d3c4b5a6978")
+
+botSeedHex :: String
+botSeedHex = concat (replicate 4 "8796a5b4c3d2e1f0")
+
+main :: IO ()
+main = do
+  outcome <- try runAllTests
+  case outcome of
+    Left exception -> do
+      hPutStrLn stderr ("Tournament tests failed: " ++ displayException (exception :: SomeException))
+      exitFailure
+    Right () -> putStrLn "All tournament tests passed."
+
+runAllTests :: IO ()
+runAllTests = do
+  executable <- requireExecutable "osgt"
+  let context = TestContext {osgtExecutable = executable}
+  runNamed "plays a round-robin and scores failed runs as defection" $
+    testRoundRobin context
+  runNamed "times out a non-terminating run without stopping the match" $
+    testTimeout context
+  runNamed "stops before any match when a strategy does not compile" $
+    testCompileFailure context
+  runNamed "rejects invalid inputs before compiling" $
+    testInvalidInputs context
+
+roundRobinStrategies :: [(Text, FilePath)]
+roundRobinStrategies =
+  [ ("cooperate", "cooperate.hs")
+  , ("defect", "defect.hs")
+  , ("fair", "fair.hs")
+  , ("raise-error", "raise-error.hs")
+  ]
+
+testRoundRobin :: TestContext -> IO ()
+testRoundRobin context =
+  withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
+    configPath <- writeConfig directory "config.json" 2 True 5 roundRobinStrategies
+    seedsPath <- writeSeeds directory
+    let outputDirectory = directory </> "first run"
+    result <- runTournament context configPath seedsPath outputDirectory
+    assertEqual "round-robin exit code" ExitSuccess (commandExitCode result)
+    report <- requireObject "report" (commandReport result)
+    assertField "status" "status" (String "ok") report
+    assertField "planned matches" "planned_matches" (toNumber 20) report
+    assertField "completed matches" "completed_matches" (toNumber 20) report
+    summaryBytes <- BS.readFile (outputDirectory </> "summary.json")
+    summary <- decodeValue "summary.json" summaryBytes
+    assertEqual "summary.json repeats the printed report" (commandReport result) summary
+
+    plannedLines <- readJsonLines (outputDirectory </> "match-list.jsonl")
+    assertEqual "match list length" 20 (length plannedLines)
+    rows <- readMatchRows outputDirectory
+    assertEqual "match IDs" [1 .. 20] (map rowMatchId rows)
+    forM_ rows checkRowConsistency
+    forM_ rows checkFixtureBehavior
+
+    results <- requireArrayField "results" report
+    assertEqual "one result per strategy" 4 (length results)
+    forM_ results $ \resultValue -> do
+      result' <- requireObject "strategy result" resultValue
+      identifierValue <- requireField "id" result'
+      identifier <-
+        case identifierValue of
+          String text -> pure text
+          _ -> failTest "strategy result id was not a string"
+      assertField (Text.unpack identifier ++ " matches") "matches" (toNumber 8) result'
+      assertField (Text.unpack identifier ++ " runs") "runs" (toNumber 10) result'
+      assertField
+        (Text.unpack identifier ++ " total payoff")
+        "total_payoff"
+        (toNumber (expectedTotal identifier rows))
+        result'
+
+    outputFiles <- listDirectory outputDirectory
+    assertEqual
+      "output files"
+      ["match-list.jsonl", "matches.jsonl", "summary.json"]
+      (Set.toList (Set.fromList outputFiles))
+    forM_ outputFiles $ \file -> do
+      contents <- BS.readFile (outputDirectory </> file)
+      assertNoSeeds ("output file " ++ file) contents
+    assertNoSeeds "stdout" (BS8.pack (commandStandardOutput result))
+    assertNoSeeds "stderr" (BS8.pack (commandStandardError result))
+
+    repeated <- runTournament context configPath seedsPath (directory </> "second run")
+    assertEqual "repeated exit code" ExitSuccess (commandExitCode repeated)
+    repeatedRows <- readMatchRows (directory </> "second run")
+    assertEqual
+      "the same seeds and configuration repeat every match"
+      (map withoutRuntime rows)
+      (map withoutRuntime repeatedRows)
+
+-- | Each row's scored actions and payoffs follow from its run statuses.
+checkRowConsistency :: MatchRow -> IO ()
+checkRowConsistency row = do
+  checkRun "A" (rowStatusA row) (rowActionA row) (rowScoredA row) (rowDetailA row)
+  checkRun "B" (rowStatusB row) (rowActionB row) (rowScoredB row) (rowDetailB row)
+  assertEqual
+    ("payoffs of match " ++ show (rowMatchId row))
+    (prisonersDilemma (rowScoredA row) (rowScoredB row))
+    (rowPayoffA row, rowPayoffB row)
+  where
+    checkRun position status action scored detail =
+      case status of
+        "ok" -> do
+          assertEqual (label position "scored action") action (Just scored)
+          assertEqual (label position "failure detail") Nothing detail
+        "error" -> do
+          assertEqual (label position "action") Nothing action
+          assertEqual (label position "scored action") "defect" scored
+          case detail of
+            Just message ->
+              assertTrue
+                (label position "message is one line")
+                (not (Text.any (`elem` ['\n', '\r']) message))
+            Nothing -> failTest (label position "error without detail")
+        other -> failTest (label position ("unexpected status " ++ Text.unpack other))
+    label position text =
+      "match " ++ show (rowMatchId row) ++ " run " ++ position ++ " " ++ text
+
+-- | The fixtures' known behavior. In particular, the fair bot's run fails
+-- exactly when it reaches the failing bot through a simulation.
+checkFixtureBehavior :: MatchRow -> IO ()
+checkFixtureBehavior row = do
+  checkSide (rowStrategyA row) (rowStrategyB row) (rowStatusA row) (rowActionA row) (rowDetailA row)
+  checkSide (rowStrategyB row) (rowStrategyA row) (rowStatusB row) (rowActionB row) (rowDetailB row)
+  where
+    depth = rowDepth row
+    label strategy = "match " ++ show (rowMatchId row) ++ " " ++ Text.unpack strategy
+    expectRun strategy expected actual = assertEqual (label strategy) expected actual
+    checkSide strategy opponent status action detail =
+      case strategy of
+        "cooperate" -> expectRun strategy ("ok", Just "cooperate") (status, action)
+        "defect" -> expectRun strategy ("ok", Just "defect") (status, action)
+        "raise-error" -> do
+          expectRun strategy ("error", Nothing) (status, action)
+          assertTrue
+            (label strategy ++ " records the exception text")
+            (maybe False ("deliberate failure second line" `Text.isInfixOf`) detail)
+        "fair"
+          | depth == 0 -> expectRun strategy ("ok", Just "cooperate") (status, action)
+          | opponent == "raise-error" -> expectRun strategy ("error", Nothing) (status, action)
+          | opponent == "defect" -> expectRun strategy ("ok", Just "defect") (status, action)
+          | otherwise -> expectRun strategy ("ok", Just "cooperate") (status, action)
+        _ -> failTest ("unexpected strategy " ++ Text.unpack strategy)
+
+-- | Recompute a strategy's total from the rows: its payoff in each match, with
+-- the mean of both positions when it played its own copy.
+expectedTotal :: Text -> [MatchRow] -> Double
+expectedTotal strategy rows = sum (map contribution rows)
+  where
+    contribution row
+      | rowStrategyA row == strategy && rowStrategyB row == strategy =
+          fromIntegral (rowPayoffA row + rowPayoffB row) / 2
+      | rowStrategyA row == strategy = fromIntegral (rowPayoffA row)
+      | rowStrategyB row == strategy = fromIntegral (rowPayoffB row)
+      | otherwise = 0
+
+testTimeout :: TestContext -> IO ()
+testTimeout context =
+  withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
+    configPath <-
+      writeConfig directory "config.json" 1 False 1 [("spin", "spin.hs"), ("cooperate", "cooperate.hs")]
+    seedsPath <- writeSeeds directory
+    let outputDirectory = directory </> "output"
+    result <- runTournament context configPath seedsPath outputDirectory
+    assertEqual "timeout tournament exit code" ExitSuccess (commandExitCode result)
+    rows <- readMatchRows outputDirectory
+    case rows of
+      [row] -> do
+        assertEqual "timed-out run" ("timeout", Nothing, "defect") (rowStatusA row, rowActionA row, rowScoredA row)
+        assertTrue "the timed-out run lasted at least the limit" (rowRuntimeA row >= 1000)
+        assertEqual "the other run still played" ("ok", Just "cooperate") (rowStatusB row, rowActionB row)
+        assertEqual "timeout payoffs" (3, 0) (rowPayoffA row, rowPayoffB row)
+      _ -> failTest ("expected one match, got " ++ show (length rows))
+
+testCompileFailure :: TestContext -> IO ()
+testCompileFailure context =
+  withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
+    configPath <-
+      writeConfig
+        directory
+        "config.json"
+        1
+        True
+        5
+        [("cooperate", "cooperate.hs"), ("wrong-type", "reject-wrong-type.hs")]
+    seedsPath <- writeSeeds directory
+    let outputDirectory = directory </> "output"
+    result <- runTournament context configPath seedsPath outputDirectory
+    assertEqual "compile failure exit code" (ExitFailure 1) (commandExitCode result)
+    report <- requireObject "report" (commandReport result)
+    assertField "status" "status" (String "compile_error") report
+    failure <- requireField "failure" report >>= requireObject "failure"
+    assertField "failure phase" "phase" (String "compile") failure
+    assertField "completed matches" "completed_matches" (toNumber 0) report
+    strategies <- requireArrayField "strategies" report >>= mapM (requireObject "strategy")
+    assertEqual
+      "compile statuses"
+      [String "accepted", String "rejected"]
+      [status | strategy <- strategies, Just status <- [Map.lookup "compile_status" strategy]]
+    matchListExists <- doesFileExist (outputDirectory </> "match-list.jsonl")
+    matchesExist <- doesFileExist (outputDirectory </> "matches.jsonl")
+    summaryExists <- doesFileExist (outputDirectory </> "summary.json")
+    assertEqual "written files" (True, False, True) (matchListExists, matchesExist, summaryExists)
+
+testInvalidInputs :: TestContext -> IO ()
+testInvalidInputs context =
+  withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
+    seedsPath <- writeSeeds directory
+    validConfig <- writeConfig directory "valid.json" 1 True 5 [("cooperate", "cooperate.hs")]
+    duplicateIds <-
+      writeConfig directory "duplicates.json" 1 True 5 [("same", "cooperate.hs"), ("same", "defect.hs")]
+    expectFailure "duplicate strategy IDs" "configuration" =<<
+      runTournament context duplicateIds seedsPath (directory </> "out-duplicates")
+
+    unknownField <- writeRawConfig directory "unknown.json" (configWithExtraField "repetitions" (toNumber 3))
+    expectFailure "unknown configuration field" "configuration" =<<
+      runTournament context unknownField seedsPath (directory </> "out-unknown")
+
+    decimalProbability <-
+      writeRawConfig directory "decimal.json" (configWithProbability "0.5")
+    expectFailure "decimal stop probability" "configuration" =<<
+      runTournament context decimalProbability seedsPath (directory </> "out-decimal")
+
+    let malformedSeeds = directory </> "malformed-seeds.txt"
+        secretLookingText = "depth=" ++ take 63 depthSeedHex
+    writeFile malformedSeeds (secretLookingText ++ "\nbot=" ++ botSeedHex ++ "\n")
+    seedsResult <- runTournament context validConfig malformedSeeds (directory </> "out-seeds")
+    expectFailure "malformed seeds file" "seeds" seedsResult
+    assertNoSeeds "malformed seeds report" (BS8.pack (commandStandardOutput seedsResult))
+
+    createDirectory (directory </> "existing")
+    expectFailure "existing output directory" "output" =<<
+      runTournament context validConfig seedsPath (directory </> "existing")
+
+    missingOption <- runOsgt context ["tournament", validConfig, "--seeds-file", seedsPath]
+    expectFailure "missing output option" "arguments" missingOption
+  where
+    configWithExtraField key value =
+      baseConfig [("repetitions_per_pair", toNumber 1), (key, value)]
+    configWithProbability text =
+      baseConfig [("repetitions_per_pair", toNumber 1), ("simulation_depth_stop_probability", String text)]
+    -- A configuration that is valid except for the overridden fields. Its
+    -- strategy file is never read, because checking stops earlier.
+    baseConfig overrides =
+      object
+        ( [ (Key.fromText key, value)
+          | (key, value) <- overrides
+          ]
+            ++ [ "include_self_play" .= True
+               | "include_self_play" `notElem` map fst overrides
+               ]
+            ++ [ "run_timeout_seconds" .= (5 :: Int)
+               | "run_timeout_seconds" `notElem` map fst overrides
+               ]
+            ++ [ "simulation_depth_stop_probability" .= ("1/3" :: Text)
+               | "simulation_depth_stop_probability" `notElem` map fst overrides
+               ]
+            ++ [ "strategies"
+                  .= [object ["id" .= ("only" :: Text), "path" .= ("unused.hs" :: Text)]]
+               ]
+        )
+
+expectFailure :: String -> Text -> CommandResult -> IO ()
+expectFailure label phase result = do
+  assertEqual (label ++ " exit code") (ExitFailure 2) (commandExitCode result)
+  report <- requireObject label (commandReport result)
+  assertField (label ++ " status") "status" (String "error") report
+  failure <- requireField "failure" report >>= requireObject (label ++ " failure")
+  assertField (label ++ " phase") "phase" (String phase) failure
+  diagnostics <- requireArrayField "diagnostics" report
+  assertTrue (label ++ " explains the failure") (not (null diagnostics))
+
+runTournament :: TestContext -> FilePath -> FilePath -> FilePath -> IO CommandResult
+runTournament context configPath seedsPath outputDirectory =
+  runOsgt
+    context
+    ["tournament", configPath, "--seeds-file", seedsPath, "--output-dir", outputDirectory]
+
+runOsgt :: TestContext -> [String] -> IO CommandResult
+runOsgt context arguments = do
+  (exitCode, standardOutput, standardError) <-
+    readCreateProcessWithExitCode (proc (osgtExecutable context) arguments) ""
+  report <-
+    case eitherDecodeStrict' (TextEncoding.encodeUtf8 (Text.pack standardOutput)) of
+      Left message ->
+        failTest
+          ( "osgt tournament stdout was not one JSON value: "
+              ++ message
+              ++ "\nstdout: "
+              ++ show standardOutput
+              ++ "\nstderr: "
+              ++ show standardError
+          )
+      Right value -> pure value
+  pure
+    CommandResult
+      { commandExitCode = exitCode
+      , commandReport = report
+      , commandStandardOutput = standardOutput
+      , commandStandardError = standardError
+      }
+
+-- | Write a configuration whose strategy paths point at the fixtures.
+writeConfig :: FilePath -> FilePath -> Int -> Bool -> Int -> [(Text, FilePath)] -> IO FilePath
+writeConfig directory name repetitions selfPlay timeoutSeconds strategies = do
+  entries <-
+    mapM
+      ( \(identifier, fixture) -> do
+          path <- fixturePath fixture
+          pure (object ["id" .= identifier, "path" .= path])
+      )
+      strategies
+  writeRawConfig
+    directory
+    name
+    ( object
+        [ "repetitions_per_pair" .= repetitions
+        , "simulation_depth_stop_probability" .= ("1/3" :: Text)
+        , "include_self_play" .= selfPlay
+        , "run_timeout_seconds" .= timeoutSeconds
+        , "strategies" .= entries
+        ]
+    )
+
+writeRawConfig :: FilePath -> FilePath -> Value -> IO FilePath
+writeRawConfig directory name value = do
+  let path = directory </> name
+  LBS.writeFile path (encode value)
+  pure path
+
+writeSeeds :: FilePath -> IO FilePath
+writeSeeds directory = do
+  let path = directory </> "seeds.txt"
+  writeFile path ("depth=" ++ depthSeedHex ++ "\nbot=" ++ botSeedHex ++ "\n")
+  pure path
+
+readMatchRows :: FilePath -> IO [MatchRow]
+readMatchRows outputDirectory = do
+  values <- readJsonLines (outputDirectory </> "matches.jsonl")
+  mapM
+    ( \value ->
+        case parseEither parseMatchRow value of
+          Left message -> failTest ("invalid match row: " ++ message)
+          Right row -> pure row
+    )
+    values
+
+parseMatchRow :: Value -> Parser MatchRow
+parseMatchRow =
+  withObject "match row" $ \fields ->
+    MatchRow
+      <$> fields .: "match_id"
+      <*> fields .: "strategy_a_id"
+      <*> fields .: "strategy_b_id"
+      <*> fields .: "sampled_simulation_depth"
+      <*> fields .: "status_a"
+      <*> fields .: "status_b"
+      <*> fields .: "action_a"
+      <*> fields .: "action_b"
+      <*> fields .: "scored_action_a"
+      <*> fields .: "scored_action_b"
+      <*> fields .: "payoff_a"
+      <*> fields .: "payoff_b"
+      <*> fields .: "failure_detail_a"
+      <*> fields .: "failure_detail_b"
+      <*> fields .: "runtime_ms_a"
+      <*> fields .: "runtime_ms_b"
+
+withoutRuntime :: MatchRow -> MatchRow
+withoutRuntime row = row {rowRuntimeA = 0, rowRuntimeB = 0}
+
+readJsonLines :: FilePath -> IO [Value]
+readJsonLines path = do
+  bytes <- BS.readFile path
+  mapM (decodeValue path) (filter (not . BS.null) (BS8.lines bytes))
+
+decodeValue :: String -> BS.ByteString -> IO Value
+decodeValue label bytes =
+  case eitherDecodeStrict' bytes of
+    Left message -> failTest (label ++ " was not JSON: " ++ message)
+    Right value -> pure value
+
+prisonersDilemma :: Text -> Text -> (Int, Int)
+prisonersDilemma "cooperate" "cooperate" = (2, 2)
+prisonersDilemma "cooperate" "defect" = (0, 3)
+prisonersDilemma "defect" "cooperate" = (3, 0)
+prisonersDilemma _ _ = (1, 1)
+
+-- | Neither master seed may appear in any report or output file.
+assertNoSeeds :: String -> BS.ByteString -> IO ()
+assertNoSeeds label bytes =
+  forM_ [depthSeedHex, botSeedHex] $ \seed ->
+    when (BS8.pack (take 16 seed) `BS.isInfixOf` bytes) $
+      failTest (label ++ " contains seed text")
+
+toNumber :: Double -> Value
+toNumber = toJSON
+
+requireObject :: String -> Value -> IO (Map.Map Text Value)
+requireObject _ (Object values) =
+  pure (Map.fromList [(Key.toText key, value) | (key, value) <- KeyMap.toList values])
+requireObject label _ = failTest (label ++ " was not a JSON object")
+
+requireField :: Text -> Map.Map Text Value -> IO Value
+requireField key values =
+  case Map.lookup key values of
+    Nothing -> failTest ("JSON object omitted " ++ Text.unpack key)
+    Just value -> pure value
+
+requireArrayField :: Text -> Map.Map Text Value -> IO [Value]
+requireArrayField key values = do
+  value <- requireField key values
+  case value of
+    Array entries -> pure (toList entries)
+    _ -> failTest (Text.unpack key ++ " was not a JSON array")
+
+assertField :: String -> Text -> Value -> Map.Map Text Value -> IO ()
+assertField label key expected values = do
+  actual <- requireField key values
+  assertEqual label expected actual
+
+fixturePath :: FilePath -> IO FilePath
+fixturePath fixture =
+  getDataFileName ("test" </> "submission-tournament" </> "fixtures" </> fixture)
+    >>= makeAbsolute
+
+requireExecutable :: String -> IO FilePath
+requireExecutable executableName = do
+  found <- findExecutable executableName
+  case found of
+    Nothing -> failTest ("could not find build tool on PATH: " ++ executableName)
+    Just path -> makeAbsolute path
+
+runNamed :: String -> IO () -> IO ()
+runNamed name action = do
+  putStrLn ("[tournament] " ++ name)
+  outcome <- try action
+  case outcome of
+    Left exception ->
+      throwIO . userError $
+        name ++ ": " ++ displayException (exception :: SomeException)
+    Right () -> pure ()
+
+assertTrue :: String -> Bool -> IO ()
+assertTrue message condition = unless condition (failTest message)
+
+assertEqual :: (Eq value, Show value) => String -> value -> value -> IO ()
+assertEqual label expected actual =
+  unless (expected == actual) . failTest $
+    label ++ ": expected " ++ show expected ++ ", got " ++ show actual
+
+failTest :: String -> IO value
+failTest = ioError . userError

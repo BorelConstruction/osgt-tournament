@@ -44,6 +44,7 @@ import SubmissionValidation
   , prepareSubmission
   , runCapturedProcess
   , runCompiler
+  , runnerCompilerArguments
   , sanitizedEnvironment
   , submissionWrapperSource
   )
@@ -322,26 +323,6 @@ buildRunner temporaryDirectory toolchain = do
         ProcessCompleted ExitSuccess _ _ -> do
           requireObjectFile executable
           pure (Right executable)
-
--- | Expose the exact package units needed by the runner's Main. These arguments
--- include runner-internal and must never be used to compile submission source.
-runnerCompilerArguments :: Toolchain -> [String]
-runnerCompilerArguments Toolchain {toolchainStorePackageDb, toolchainLocalPackageDb, toolchainBaseUnitId, toolchainApiUnitId, toolchainRunnerUnitId} =
-  [ "-package-env=-" -- Do not read a "package environment file"
-  , "-clear-package-db"
-  , "-global-package-db"
-  , "-package-db"
-  , toolchainStorePackageDb
-  , "-package-db"
-  , toolchainLocalPackageDb
-  , "-hide-all-packages"
-  , "-package-id"
-  , toolchainBaseUnitId
-  , "-package-id"
-  , toolchainApiUnitId
-  , "-package-id"
-  , toolchainRunnerUnitId
-  ]
 
 -- | Run each planned match in a fresh child process. Stop at the first timeout,
 -- nonzero exit, or malformed response while retaining completed-match results.

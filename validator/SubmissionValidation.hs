@@ -9,11 +9,16 @@ module SubmissionValidation
   , Toolchain (..)
   , ValidationResult (..)
   , ValidationStatus (..)
+  , checkerCompilerVersion
+  , checkSubmissionSource
   , classifyCompilation
   , compilerDiagnostics
+  , discoverBuildToolchain
   , prepareSubmission
   , runCapturedProcess
+  , runCapturedProcessWithInput
   , runCompiler
+  , runnerCompilerArguments
   , sanitizedEnvironment
   , submissionWrapperSource
   , validateSubmission
@@ -60,6 +65,7 @@ import System.Info
 import System.IO
   ( Handle
   , IOMode (ReadMode)
+  , hClose
   , withBinaryFile
   )
 import System.IO.Error (isDoesNotExistError)
@@ -69,7 +75,7 @@ import System.Posix.Types (ProcessGroupID)
 import System.Process
   ( CreateProcess (..)
   , ProcessHandle
-  , StdStream (CreatePipe)
+  , StdStream (CreatePipe, Inherit)
   , getPid
   , getProcessExitCode
   , proc
@@ -109,6 +115,11 @@ data PreparedSubmission = PreparedSubmission
 data CompilerMode
   = TypecheckOnly
   | ObjectCode
+  | -- | Object code compiled as the named package unit instead of GHC's
+    -- default @main@ unit. Every submission declares @module Submission@, so
+    -- the tournament compiles each one as its own unit; their symbols then
+    -- differ, and one runner can link all of them.
+    ObjectCodeForUnit String
   deriving (Eq, Show)
 
 data ProcessResult
@@ -163,7 +174,28 @@ validateSubmission timeoutSeconds sourcePath = do
 -- packages used by this build. Both validation and executable compilation use
 -- this function so their accepted source language cannot drift apart.
 prepareSubmission :: FilePath -> IO (Either ValidationResult PreparedSubmission)
-prepareSubmission sourcePath
+prepareSubmission sourcePath = do
+  sourceResult <- checkSubmissionSource sourcePath
+  case sourceResult of
+    Left result -> pure (Left result)
+    Right sourceBytes -> do
+      projectRoot <- findProjectRoot
+      toolchain <- discoverToolchain projectRoot
+      pure
+        ( Right
+            PreparedSubmission
+              { preparedSourceBytes = sourceBytes
+              , preparedProjectRoot = projectRoot
+              , preparedToolchain = toolchain
+              }
+        )
+
+-- | Apply the source-level rules alone: the @.hs@ extension, the size limit,
+-- UTF-8 decoding, and the pragma ban. Return the unchanged source bytes. The
+-- tournament checks many files against one toolchain, so it calls this
+-- function and 'discoverBuildToolchain' separately.
+checkSubmissionSource :: FilePath -> IO (Either ValidationResult ByteString)
+checkSubmissionSource sourcePath
   | map toLower (takeExtension sourcePath) /= ".hs" =
       pure
         ( Left
@@ -180,17 +212,12 @@ prepareSubmission sourcePath
           case checkSourcePragmas sourceText of
             Left message ->
               pure (Left (ValidationResult ValidationRejected [message]))
-            Right () -> do
-              projectRoot <- findProjectRoot
-              toolchain <- discoverToolchain projectRoot
-              pure
-                ( Right
-                    PreparedSubmission
-                      { preparedSourceBytes = sourceBytes
-                      , preparedProjectRoot = projectRoot
-                      , preparedToolchain = toolchain
-                      }
-                )
+            Right () -> pure (Right sourceBytes)
+
+-- | Locate this repository's build and the exact compiler and packages it
+-- uses, as 'prepareSubmission' does.
+discoverBuildToolchain :: IO Toolchain
+discoverBuildToolchain = findProjectRoot >>= discoverToolchain
 
 -- | Read at most one byte beyond the source limit, rejecting oversized input
 -- without loading it all, and require UTF-8 so pragma scanning is unambiguous.
@@ -614,6 +641,28 @@ compilerModeArguments TypecheckOnly =
   , "-fno-write-interface"
   ]
 compilerModeArguments ObjectCode = ["-fobject-code", "-no-link"]
+compilerModeArguments (ObjectCodeForUnit unitId) =
+  ["-fobject-code", "-no-link", "-this-unit-id", unitId]
+
+-- | Expose the exact package units needed by a runner's Main. These arguments
+-- include runner-internal and must never be used to compile submission source.
+runnerCompilerArguments :: Toolchain -> [String]
+runnerCompilerArguments Toolchain {toolchainStorePackageDb, toolchainLocalPackageDb, toolchainBaseUnitId, toolchainApiUnitId, toolchainRunnerUnitId} =
+  [ "-package-env=-" -- Do not read a "package environment file"
+  , "-clear-package-db"
+  , "-global-package-db"
+  , "-package-db"
+  , toolchainStorePackageDb
+  , "-package-db"
+  , toolchainLocalPackageDb
+  , "-hide-all-packages"
+  , "-package-id"
+  , toolchainBaseUnitId
+  , "-package-id"
+  , toolchainApiUnitId
+  , "-package-id"
+  , toolchainRunnerUnitId
+  ]
 
 -- | GHC 9.10 moved base's implementation into ghc-internal. Trust that
 -- dependency for Safe Haskell, then hide it again because -trust also exposes
@@ -640,12 +689,25 @@ runCapturedProcess
   -> FilePath
   -> [String]
   -> IO ProcessResult
-runCapturedProcess timeoutSeconds workingDirectory environment executable arguments =
-  withCreateProcess processConfiguration $ \_ standardOutput standardError processHandle ->
+runCapturedProcess = runCapturedProcessWithInput Nothing
+
+-- | Like 'runCapturedProcess', but when given bytes, write them to the
+-- command's standard input and then close it; the time limit includes this
+-- write. Without bytes the command inherits standard input.
+runCapturedProcessWithInput
+  :: Maybe ByteString
+  -> Int
+  -> FilePath
+  -> [(String, String)]
+  -> FilePath
+  -> [String]
+  -> IO ProcessResult
+runCapturedProcessWithInput input timeoutSeconds workingDirectory environment executable arguments =
+  withCreateProcess processConfiguration $ \standardInput standardOutput standardError processHandle ->
     case (standardOutput, standardError) of
       (Just outputHandle, Just errorHandle) -> do
         processGroup <- requireProcessGroup processHandle
-        captureUntilExit processGroup processHandle outputHandle errorHandle
+        captureUntilExit processGroup processHandle standardInput outputHandle errorHandle
           `onException` killProcessGroup processGroup
       _ -> ioError (userError "failed to create pipes for compiler output")
   where
@@ -653,17 +715,24 @@ runCapturedProcess timeoutSeconds workingDirectory environment executable argume
       (proc executable arguments)
         { cwd = Just workingDirectory
         , env = Just environment
+        , std_in = maybe Inherit (const CreatePipe) input
         , std_out = CreatePipe
         , std_err = CreatePipe
         , create_group = True
         }
-    captureUntilExit processGroup processHandle outputHandle errorHandle =
+    supplyInput inputHandle =
+      case (input, inputHandle) of
+        (Nothing, _) -> pure ()
+        (Just bytes, Just handle) -> writeInput handle bytes
+        (Just _, Nothing) ->
+          ioError (userError "failed to create a pipe for process input")
+    captureUntilExit processGroup processHandle inputHandle outputHandle errorHandle =
       withAsync (captureHandle outputHandle) $ \outputReader ->
         withAsync (captureHandle errorHandle) $ \errorReader -> do
           exitCode <-
             timeout
               (secondsToMicroseconds timeoutSeconds)
-              (pollForProcessExit processHandle)
+              (supplyInput inputHandle >> pollForProcessExit processHandle)
           killProcessGroup processGroup
           case exitCode of
             Just completedExitCode -> do
@@ -675,6 +744,16 @@ runCapturedProcess timeoutSeconds workingDirectory environment executable argume
               output <- wait outputReader
               errors <- wait errorReader
               pure (ProcessExceededTime output errors)
+
+-- | Write a command's input, then close the pipe so the command sees the end
+-- of its input. A command that exits without reading closes the pipe first;
+-- the resulting write error is ignored, because the command's exit status
+-- already reports what happened.
+writeInput :: Handle -> ByteString -> IO ()
+writeInput handle bytes = do
+  _ <- try (BS.hPut handle bytes) :: IO (Either IOException ())
+  _ <- try (hClose handle) :: IO (Either IOException ())
+  pure ()
 
 -- With create_group, the child leads a new process group whose ID is the
 -- child's process ID.

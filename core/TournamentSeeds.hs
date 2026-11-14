@@ -12,7 +12,9 @@ module TournamentSeeds
   , deriveDepthSeed
   , deriveBotSeed
   , parseBotSeedHex
+  , renderBotSeedHex
   , botSeedBytes
+  , randomnessFormatVersion
   ) where
 
 import Crypto.Hash.Algorithms (SHA256)
@@ -79,12 +81,19 @@ deriveBotSeed :: BotMasterSeed -> MatchId -> BotPosition -> BotSeed
 deriveBotSeed (BotMasterSeed master) matchId position =
   BotSeed (derive master (botDerivationLabel position) matchId)
 
--- | Read a fixed bot seed in tests that compare cryptographic output with
--- expected values. Tournament code should calculate bot seeds from the secret
--- bot master seed instead.
+-- | Read one derived bot seed. The tournament parent derives each seed from the
+-- secret bot master seed and sends it to the child process that runs that bot,
+-- so the child never holds a master seed. Tests also use this function to
+-- compare cryptographic output with expected values.
 parseBotSeedHex :: String -> Either String BotSeed
 parseBotSeedHex encoded =
   fmap BotSeed (parseMasterSeedHex "bot seed" encoded)
+
+-- | Write one derived bot seed as 64 lowercase hexadecimal characters, so the
+-- tournament parent can send it to a child process. The result is secret
+-- while its match's master seeds are; never write it to a log.
+renderBotSeedHex :: BotSeed -> String
+renderBotSeedHex (BotSeed bytes) = renderHex bytes
 
 botSeedBytes :: BotSeed -> ByteString
 botSeedBytes (BotSeed bytes) = bytes
@@ -93,6 +102,14 @@ derive :: ByteString -> ByteString -> MatchId -> ByteString
 derive master label (MatchId identifier) =
   ByteArray.convert
     (hmac master (label <> encodeWord64BigEndian identifier) :: HMAC SHA256)
+
+-- | Names the randomness rules in force: the derivation labels and byte rules
+-- below, the depth and bot generators, and the rule that simulations share
+-- their caller's random values. Results are comparable only between runs with
+-- the same version, so any change to these rules must also change this value
+-- (design specification, Section 17.2).
+randomnessFormatVersion :: String
+randomnessFormatVersion = "v1"
 
 depthDerivationLabel :: ByteString
 depthDerivationLabel = Char8.pack "osgt/depth/v1"

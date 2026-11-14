@@ -38,11 +38,13 @@ import TournamentSeeds
   , deriveDepthSeed
   , parseBotSeedHex
   )
+import TournamentTests (runTournamentTests)
 
 main :: IO ()
 main = do
   runBaselineTests
   runDevelopmentSuiteTests
+  runTournamentTests
   testPayoffs
   testDepthCutoff
   testCutoffSkipsChild

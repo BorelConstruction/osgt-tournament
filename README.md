@@ -7,8 +7,8 @@ but it may not inspect the opponent's source code.
 
 The runner currently supports strategy execution, bounded random integers,
 simulation with a random depth limit, scoring, repeatable matches, submission
-validation, and evaluation against a fixed development-baseline suite. It does
-not yet provide the full tournament command-line tool.
+validation, evaluation against a fixed development-baseline suite, and a
+round-robin tournament among submitted strategies.
 
 ## Build and run
 
@@ -224,6 +224,113 @@ Its process groups and wall-clock limits provide cleanup, not full filesystem,
 network, memory, or CPU isolation. Put the whole command in an external sandbox
 when compiling or running an untrusted submission.
 
+## Run a tournament
+
+Play a round-robin among frozen submissions with:
+
+```text
+cabal run osgt -- tournament path/to/tournament.json --seeds-file path/to/seeds.txt --output-dir path/to/results
+```
+
+The configuration file lists the strategies and every setting that affects
+matches or scores. Every field is required:
+
+```json
+{
+  "repetitions_per_pair": 10,
+  "simulation_depth_stop_probability": "1/3",
+  "include_self_play": true,
+  "run_timeout_seconds": 5,
+  "strategies": [
+    {"id": "model-a-run-01", "path": "frozen/model-a-run-01.hs"},
+    {"id": "model-b-run-01", "path": "frozen/model-b-run-01.hs"}
+  ]
+}
+```
+
+Relative strategy paths are resolved against the configuration file's
+directory. Strategy IDs must be unique and use 1 to 128 letters, digits, `.`,
+`_`, or `-`. The stop probability must be an exact fraction `"n/d"`. Unknown
+fields are rejected, so a misspelled setting cannot be ignored.
+
+Only the listed strategies play; the development baselines do not take part.
+Each pair of different strategies plays `repetitions_per_pair` matches. With
+`include_self_play`, each strategy also plays that many matches against its own
+copy. Bots cannot tell which position they occupy, so each pair is listed once,
+with the strategy that comes first in the configuration as player A. Match IDs
+count from 1 in that order, so the match list depends only on the
+configuration.
+
+The seeds file holds the two secret master seeds in the format printed by the
+command under [Seeds and match IDs](#seeds-and-match-ids):
+
+```text
+depth=<64 hexadecimal digits>
+bot=<64 hexadecimal digits>
+```
+
+The output directory must not exist yet. The command creates it and writes:
+
+- `match-list.jsonl`: one line per planned match (`match_id`, `repetition`,
+  `strategy_a_id`, `strategy_b_id`), written before anything is compiled;
+- `matches.jsonl`: one line per completed match, appended as each match ends;
+- `summary.json`: the final report, which is also printed to standard output.
+
+The command first compiles every strategy under the same restrictions as
+`validate`. If any strategy fails to compile, no match is played: the report
+has status `compile_error` and the command exits with code 1. Otherwise it
+links all strategies into one runner and plays the matches one at a time.
+
+Each match's two final bot runs happen in separate child processes. Each run
+has its own wall-clock limit of `run_timeout_seconds`, which includes process
+start-up (about 10 ms). The parent derives the match's depth and both bot
+seeds from the master seeds and sends each child only the values for its own
+run, on standard input, so no child process holds a master seed.
+
+A run that throws an exception, exceeds its limit, or ends abnormally is
+recorded as `error`, `timeout`, or `crashed`, and scored as if the bot had
+played `D`. With these payoffs no bot gains by failing, because a failure
+scores exactly like `D`. No bot gains by making its opponent's run fail either,
+because an opponent's `D` never pays more than its `C`. `simulate` does not
+catch exceptions, so an exception raised by a simulated bot fails the run that
+simulated it. The exception text usually names the package unit whose code
+raised it: `osgt-submission-s3` is the fourth strategy in the configuration.
+
+Each line of `matches.jsonl` contains `match_id`, `repetition`,
+`strategy_a_id`, `strategy_b_id`, and `sampled_simulation_depth`, and for each
+position `x` in `a` and `b`:
+
+- `status_x`: `ok`, `error`, `timeout`, or `crashed`;
+- `action_x`: the returned action, or null when the run failed;
+- `scored_action_x`: the action used for payoffs;
+- `payoff_x`;
+- `runtime_ms_x`: the child process's wall-clock time;
+- `failure_detail_x`: the exception text or exit information, or null.
+
+`summary.json` contains:
+
+- the status (`ok`, `compile_error`, or `error`);
+- the compiler, the randomness format version, and the settings;
+- the planned and completed match counts;
+- for each strategy, its configured path, source SHA-256, and compile result;
+- one result per strategy: matches played, final bot runs, `total_payoff`,
+  `mean_payoff`, and runs by outcome.
+
+A strategy's total adds up its payoff from every match. In a match against its
+own copy it receives the mean of the two positions' payoffs, so its copy counts
+as one opponent, like every other strategy.
+
+If the tournament itself fails, for example because the runner returns a
+malformed response, play stops. The report then has status `error` and the
+match ID, and the command exits with code 2. Matches completed before the
+failure stay in `matches.jsonl`. Running the same configuration with the same
+seeds repeats every match, except timings and runs that finish close to their
+time limit.
+
+The tournament has the same security limits as `baselines` and no memory
+limit, so run it in an external sandbox. It runs one process at a time, and an
+interrupted tournament cannot be resumed.
+
 ## Write a strategy
 
 A submission imports `GameAPI` and exports a `Bot`. The public API provides
@@ -300,12 +407,13 @@ One tournament uses two secret master seeds:
 - The depth master seed controls the simulation-depth choices.
 - The bot master seed controls the random values returned to bots.
 
-Generate both seeds once, after the submissions and match list are final. Python
-3.10 can generate them with the operating system's secure random-number
-generator:
+Generate both seeds once, after the submissions and match list are final.
+Python 3 can generate them with the operating system's secure random-number
+generator. This command writes them to a seeds file that only your user can
+read:
 
 ```text
-py -3.10 -c "import secrets; print('depth=' + secrets.token_hex(32)); print('bot=' + secrets.token_hex(32))"
+(umask 077 && python3 -c "import secrets; print('depth=' + secrets.token_hex(32)); print('bot=' + secrets.token_hex(32))" > seeds.txt)
 ```
 
 Store the two generated values in a password manager or another protected file
@@ -322,6 +430,9 @@ Use the following process:
 4. Run each row with the same master seeds and that row's ID.
 5. Store the ID beside the returned `MatchResult`, without storing the secrets.
 
+The `tournament` command performs steps 3 to 5 itself. Its configuration file
+fixes the match list for step 1.
+
 The runner calculates the private per-match random values from the two masters
 and the ID. Using the same masters, ID, settings, and bots repeats the same
 match. Use this only when you intend to repeat an earlier run exactly.
@@ -330,8 +441,8 @@ match. Use this only when you intend to repeat an earlier run exactly.
 
 The example submissions compile against the small public API and cannot import
 the runner's private modules through their package dependencies. This is not a
-complete sandbox. The validation and baseline commands narrow compiler inputs
-and apply fixed wall-clock limits, but the project still needs operating-system
+complete sandbox. The validation, baseline, and tournament commands narrow
+compiler inputs and apply wall-clock limits, but the project still needs operating-system
 controls for filesystem, process, network, memory, and CPU access before it can
 safely compile or run hostile submissions.
 
