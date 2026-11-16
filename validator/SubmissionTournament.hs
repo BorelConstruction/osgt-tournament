@@ -552,12 +552,12 @@ tournamentRunnerSource strategyCount =
          | index <- indices
          ]
       ++ ["", "main :: IO ()", "main =", "  runTournamentChild"]
-      ++ zipWith participantLine [0 :: Int ..] indices
+      ++ map participantLine indices
       ++ ["    ]"]
   where
     indices = [0 .. strategyCount - 1]
-    participantLine position index =
-      (if position == 0 then "    [ " else "    , ")
+    participantLine index =
+      (if index == 0 then "    [ " else "    , ")
         ++ "Submission"
         ++ show index
         ++ ".submission"

@@ -35,7 +35,8 @@ data RunRequest = RunRequest
 -- match's sampled simulation depth, and BOT-SEED is the acting position's
 -- derived seed as 64 hexadecimal characters. The parent derives DEPTH and
 -- BOT-SEED from the secret master seeds, so this process never holds a master
--- seed. Standard input keeps the bot seed out of the process's argument list.
+-- seed. Using standard input keeps the bot seed out of the process's argument list
+-- (which can be read by other programs).
 --
 -- Response: @OSGT_RUN_V1 ok C@ or @OSGT_RUN_V1 ok D@ for a returned action;
 -- @OSGT_RUN_V1 error MESSAGE@ when bot code threw an exception; and
