@@ -323,7 +323,7 @@ and elapsed-time limits.
 
 ## 9. Development Baselines
 
-Development baseline set `development-v3` is fixed and visible. It contains
+Development baseline set `development-v4` is fixed and visible. It contains
 the baseline strategies in the project specification's table:
 
 | Public name | Specification name | Behavior |
@@ -348,9 +348,9 @@ The following choices interpret the project specification's table:
   unconditional cooperation. The bot always cooperates with a copy of itself:
   each level either cooperates directly or copies a level that does, and the
   cutoff cooperates. At positive depth it defects against `defect` with
-  probability 1 − ε. At depth zero it cooperates. With `p = 1/3`, it therefore
+  probability 1 − ε. At depth zero it cooperates. With `p = 1/5`, it therefore
   cooperates with `defect` in a match with probability
-  ε + (1 − ε)/3 = 2/5.
+  ε + (1 − ε)/5 = 7/25.
 - The table's text for ExploitBot and PunisherBot was swapped so that each
   name fits its behavior. As written, ExploitBot defected against opponents
   that defect on CooperateBot, and PunisherBot defected against opponents that
@@ -396,8 +396,11 @@ with the submission as B would therefore add random samples, not exercise a
 different strategic role. Version 2 replaces version 1's redundant second-seat
 block and makes the changed schedule and report schema explicit. Version 3
 appends four baselines, extending the schedule to 80 matches. Match IDs 1--40
-and their samples are unchanged. It uses `p = 1/3` and permanent match-ID
-blocks:
+and their samples are unchanged. Version 4 changes the depth stop probability
+from 1/3 to 1/5, so the expected sampled depth rises from 2 to 4. The schedule,
+seeds, and match IDs are unchanged, but the sampled depths, and therefore the
+results, differ from version 3. The suite uses `p = 1/5` and permanent
+match-ID blocks:
 
 | Baseline | Match IDs |
 | --- | ---: |
@@ -575,10 +578,10 @@ eight):
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v3",
+  "baseline_set": "development-v4",
   "settings": {
     "repetitions_per_baseline": 10,
-    "simulation_depth_stop_probability": "1/3"
+    "simulation_depth_stop_probability": "1/5"
   },
   "results": [
     {
@@ -1070,9 +1073,6 @@ Its adopted contract is:
   9.10+, `ghc-internal` is trusted only as `base`'s implementation dependency
   and then explicitly hidden again; submissions cannot import
   `GHC.Internal.*` modules directly.
-- Before GHC starts, a fail-closed text preflight rejects any submitted UTF-8
-  source containing the literal character sequence `{-#`, including in code,
-  comments, string or character literals, and malformed text. Therefore no
 - The private runner modules get the same treatment. `osgt-tournament` is
   trusted by package name, which also covers the private sublibraries that
   hold GameAPI's implementation. `-trust` also exposes one unit with that
@@ -1083,6 +1083,9 @@ Its adopted contract is:
   library by exact unit ID. An earlier flag order trusted by name after
   exposing by ID; a rebuild that changed the database order let a submission
   import `Game` and `Strategy`.
+- Before GHC starts, a fail-closed text preflight rejects any submitted UTF-8
+  source containing the literal character sequence `{-#`, including in code,
+  comments, string or character literals, and malformed text. Therefore no
   source pragma of any kind, including `LANGUAGE`, is permitted and submissions
   cannot request language extensions; Haskell 2010 remains the fixed language
   baseline while Safe Haskell and package trust remain enforced by the checker.
@@ -1132,7 +1135,7 @@ cabal run osgt -- baselines PATH [--include-matches]
 ```
 
 It always emits one JSON object and always runs the complete
-`development-v3` registry described in Section 9. There is no `--json` flag,
+`development-v4` registry described in Section 9. There is no `--json` flag,
 human-output mode, baseline selector, or option for changing repetitions,
 randomness, depth, or limits. The fixed submission-compilation timeout is 30
 seconds, as is the timeout for each runner compiler or linker invocation. Each

@@ -127,7 +127,7 @@ command reaches match execution:
 cabal run osgt -- baselines path/to/strategy.hs --include-matches
 ```
 
-Development suite `development-v3` always runs all eight public baselines:
+Development suite `development-v4` always runs all eight public baselines:
 
 - `cooperate` always returns `C`.
 - `defect` always returns `D`.
@@ -155,7 +155,7 @@ Match IDs are permanently assigned in registry order: `cooperate` uses 1--10,
 41--50, `exploit` 51--60, `punish` 61--70, and `budget_burner` 71--80. New
 baselines are appended rather than changing these assignments.
 
-The suite uses simulation-depth stop probability `1/3` and these public,
+The suite uses simulation-depth stop probability `1/5` and these public,
 development-only seeds:
 
 ```text
@@ -174,10 +174,10 @@ put the submission first:
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v3",
+  "baseline_set": "development-v4",
   "settings": {
     "repetitions_per_baseline": 10,
-    "simulation_depth_stop_probability": "1/3"
+    "simulation_depth_stop_probability": "1/5"
   },
   "results": [
     {
@@ -238,7 +238,7 @@ matches or scores. Every field is required:
 ```json
 {
   "repetitions_per_pair": 10,
-  "simulation_depth_stop_probability": "1/3",
+  "simulation_depth_stop_probability": "1/5",
   "include_self_play": true,
   "run_timeout_seconds": 5,
   "strategies": [
@@ -250,8 +250,10 @@ matches or scores. Every field is required:
 
 Relative strategy paths are resolved against the configuration file's
 directory. Strategy IDs must be unique and use 1 to 128 letters, digits, `.`,
-`_`, or `-`. The stop probability must be an exact fraction `"n/d"`. Unknown
-fields are rejected, so a misspelled setting cannot be ignored.
+`_`, or `-`. The stop probability must be an exact fraction `"n/d"`. Using the
+development suite's value, `1/5`, makes development feedback reflect
+tournament conditions. Unknown fields are rejected, so a misspelled setting
+cannot be ignored.
 
 Only the listed strategies play; the development baselines do not take part.
 Each pair of different strategies plays `repetitions_per_pair` matches. With

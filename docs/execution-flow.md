@@ -4,7 +4,7 @@
 
 The submitted-file CLI is `osgt`. This document covers its two development
 command paths: `validate`, which only checks source and types, and
-`baselines`, which compiles and runs the bot in the fixed `development-v3`
+`baselines`, which compiles and runs the bot in the fixed `development-v4`
 suite. The third command, `tournament`, applies the same preflight and
 restricted compilation to many strategies; the README and Section 31 of the
 design specification describe it. The separate `osgt-example` executable runs the two
@@ -153,9 +153,9 @@ network, memory, or CPU security sandbox.
 
 `developmentMatches` is a fixed list of 80 `DevelopmentMatch` values: ten each
 against `cooperate`, `defect`, `fair`, `coin_toss`, `epsilon_naive_fair`,
-`exploit`, `punish`, and `budget_burner`, with stable match IDs 1 through 80. The suite fixes the depth stop probability at `1/3` and uses
+`exploit`, `punish`, and `budget_burner`, with stable match IDs 1 through 80. The suite fixes the depth stop probability at `1/5` and uses
 public development seeds
-([`DevelopmentSuite.hs`](../core/DevelopmentSuite.hs#L22-L83),
+([`DevelopmentSuite.hs`](../core/DevelopmentSuite.hs#L22-L86),
 [`Baselines.hs`](../core/Baselines.hs#L23-L152)).
 
 Inside the child, `runMatch` derives a depth seed and separate A/B bot seeds
@@ -316,7 +316,7 @@ sampled depth, because the submission would cooperate with `defect`; it
 cooperates in the four depth-zero matches. `budget_burner` always defects. The
 in-memory result is a `BaselineReport` with `BenchmarkOk`, eight
 `BaselineSummary` values, empty diagnostics, no failure, and `Just` 80 raw
-records. JSON encoding adds `development-v3` and the fixed settings, and
+records. JSON encoding adds `development-v4` and the fixed settings, and
 `benchmarkExitCode` returns 0.
 
 If the submission instead fails the object-code compile, the ordinary path runs

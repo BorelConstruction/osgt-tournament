@@ -26,14 +26,17 @@ data DevelopmentMatch = DevelopmentMatch
   }
   deriving (Eq, Show)
 
+-- | Names the suite's fixed schedule, seeds, and settings. Version 4 changed
+-- only the depth stop probability, from 1/3 to 1/5, which changes the sampled
+-- depths and therefore the results.
 developmentBaselineSetVersion :: String
-developmentBaselineSetVersion = "development-v3"
+developmentBaselineSetVersion = "development-v4"
 
 developmentRepetitionsPerBaseline :: Int
 developmentRepetitionsPerBaseline = 10
 
 developmentSimulationDepthStopProbability :: Rational
-developmentSimulationDepthStopProbability = 1 % 3
+developmentSimulationDepthStopProbability = 1 % 5
 
 -- These public development seeds make every baseline call repeat the same
 -- samples. They must never be reused for held-out or tournament matches.

@@ -14,7 +14,7 @@ import TournamentSeeds (MatchId (..))
 runDevelopmentSuiteTests :: IO ()
 runDevelopmentSuiteTests = do
   assertEqual "fixed repetitions" 10 developmentRepetitionsPerBaseline
-  assertEqual "fixed depth stop probability" (1 / 3) developmentSimulationDepthStopProbability
+  assertEqual "fixed depth stop probability" (1 / 5) developmentSimulationDepthStopProbability
   assertEqual "development match count" 80 (length developmentMatches)
   assertEqual "development match IDs" [1 .. 80] (map matchIdentifier developmentMatches)
   assertEqual

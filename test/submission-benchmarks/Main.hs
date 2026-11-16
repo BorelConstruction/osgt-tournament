@@ -123,15 +123,20 @@ expectedAlwaysDefectReport :: Value
 expectedAlwaysDefectReport =
   object
     [ "status" .= ("ok" :: String)
-    , "baseline_set" .= ("development-v3" :: String)
+    , "baseline_set" .= ("development-v4" :: String)
     , "settings" .= expectedSettings
     , "results"
+        -- Against an always-defect submission, fair, epsilon_naive_fair,
+        -- exploit, and punish cooperate exactly when the sampled depth is 0
+        -- (no epsilon draw fires in matches 41--50). With p = 1/5 that happens
+        -- in 1, 3, 1, and 3 of their ten matches. coin_toss uses only the
+        -- bot's random values, which p does not affect.
         .= [ expectedSummary "cooperate" 10 0 30 3 0 0
            , expectedSummary "defect" 0 10 10 1 10 1
-           , expectedSummary "fair" 2 8 14 1.4 8 0.8
+           , expectedSummary "fair" 1 9 12 1.2 9 0.9
            , expectedSummary "coin_toss" 4 6 18 1.8 6 0.6
-           , expectedSummary "epsilon_naive_fair" 6 4 22 2.2 4 0.4
-           , expectedSummary "exploit" 4 6 18 1.8 6 0.6
+           , expectedSummary "epsilon_naive_fair" 3 7 16 1.6 7 0.7
+           , expectedSummary "exploit" 1 9 12 1.2 9 0.9
            , expectedSummary "punish" 3 7 16 1.6 7 0.7
            , expectedSummary "budget_burner" 0 10 10 1 10 1
            ]
@@ -142,7 +147,7 @@ expectedSettings :: Value
 expectedSettings =
   object
     [ "repetitions_per_baseline" .= (10 :: Int)
-    , "simulation_depth_stop_probability" .= ("1/3" :: String)
+    , "simulation_depth_stop_probability" .= ("1/5" :: String)
     ]
 
 expectedSummary
@@ -189,17 +194,20 @@ testCompileFailure context = do
   assertEmptyResults report
   assertNoField "matches" report
 
+-- The fixture throws when its simulation returns Nothing, so it fails at the
+-- first match whose sampled depth is 0. With p = 1/5 that is match 5; the
+-- first four matches, against cooperate, complete.
 testRuntimeFailure :: TestContext -> IO ()
 testRuntimeFailure context = do
-  source <- fixturePath "runtime-error-third-match.hs"
+  source <- fixturePath "runtime-error-at-depth-zero.hs"
   result <- runBaselines context Nothing source ["--include-matches"]
   report <- assertFailureReport "runtime_error" (ExitFailure 2) "match" result
   failure <- requireObjectField "failure" report
   assertFields
     "runtime failure context"
     [ ("baseline", String "cooperate")
-    , ("repetition", toJSON (3 :: Int))
-    , ("match_id", toJSON (3 :: Int))
+    , ("repetition", toJSON (5 :: Int))
+    , ("match_id", toJSON (5 :: Int))
     ]
     failure
   assertField
@@ -208,18 +216,18 @@ testRuntimeFailure context = do
     ( toJSON
         [ object
             [ "baseline" .= ("cooperate" :: String)
-            , "matches" .= (2 :: Int)
+            , "matches" .= (4 :: Int)
             , "submission_actions"
-                .= object ["cooperate" .= (0 :: Int), "defect" .= (2 :: Int)]
+                .= object ["cooperate" .= (0 :: Int), "defect" .= (4 :: Int)]
             , "joint_actions"
                 .= object
                   [ "CC" .= (0 :: Int)
                   , "CD" .= (0 :: Int)
-                  , "DC" .= (2 :: Int)
+                  , "DC" .= (4 :: Int)
                   , "DD" .= (0 :: Int)
                   ]
             , "submission_payoff"
-                .= object ["total" .= (6 :: Int), "mean" .= (3 :: Double)]
+                .= object ["total" .= (12 :: Int), "mean" .= (3 :: Double)]
             , "baseline_payoff"
                 .= object ["total" .= (0 :: Int), "mean" .= (0 :: Double)]
             ]
@@ -227,12 +235,12 @@ testRuntimeFailure context = do
     )
     report
   matches <- requireArrayField "matches" report
-  assertEqual "completed match count before runtime failure" 2 (length matches)
+  assertEqual "completed match count before runtime failure" 4 (length matches)
   matchObjects <- mapM (requireObject "completed match") matches
   completedMatchIds <- mapM (requireField "match_id") matchObjects
   assertEqual
     "completed match IDs before runtime failure"
-    [toJSON (1 :: Int), toJSON (2 :: Int)]
+    (map toJSON [1 .. 4 :: Int])
     completedMatchIds
 
 testMatchTimeout :: TestContext -> IO ()
@@ -269,7 +277,7 @@ assertFailureReport expectedStatus expectedExitCode expectedPhase result = do
   assertEqual "failure exit code" expectedExitCode (commandExitCode result)
   report <- requireObject "baseline report" (commandValue result)
   assertField "failure status" "status" (String expectedStatus) report
-  assertField "baseline set" "baseline_set" (String "development-v3") report
+  assertField "baseline set" "baseline_set" (String "development-v4") report
   assertField "fixed settings" "settings" expectedSettings report
   diagnostics <- requireArrayField "diagnostics" report
   assertTrue "failed baseline evaluation returned no diagnostics" (not (null diagnostics))
