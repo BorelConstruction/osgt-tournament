@@ -1073,6 +1073,16 @@ Its adopted contract is:
 - Before GHC starts, a fail-closed text preflight rejects any submitted UTF-8
   source containing the literal character sequence `{-#`, including in code,
   comments, string or character literals, and malformed text. Therefore no
+- The private runner modules get the same treatment. `osgt-tournament` is
+  trusted by package name, which also covers the private sublibraries that
+  hold GameAPI's implementation. `-trust` also exposes one unit with that
+  name, and all three of this package's libraries share it. GHC chooses among
+  them by package-database order, which can change when a library is rebuilt,
+  and the chosen unit can be `runner-internal`. The checker therefore hides
+  every unit with that name again, and only then exposes `base` and the public
+  library by exact unit ID. An earlier flag order trusted by name after
+  exposing by ID; a rebuild that changed the database order let a submission
+  import `Game` and `Strategy`.
   source pragma of any kind, including `LANGUAGE`, is permitted and submissions
   cannot request language extensions; Haskell 2010 remains the fixed language
   baseline while Safe Haskell and package trust remain enforced by the checker.

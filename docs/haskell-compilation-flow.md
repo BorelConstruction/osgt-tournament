@@ -39,7 +39,7 @@ The relevant lifecycle is implemented by
 [`classifyCompilation`](../validator/SubmissionValidation.hs#L260-L316), and
 [`compileAndRun`](../validator/SubmissionBenchmarks.hs#L134-L211). The generated
 wrapper and probe contents are defined in
-[`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L931-L956),
+[`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L941-L966),
 while [`buildRunner`](../validator/SubmissionBenchmarks.hs#L224-L325)
 creates `Main.hi`, `Main.o`, and the child executable.
 
@@ -160,7 +160,7 @@ explicitly exposed package for submitted source.
 All external commands receive an executable plus a Haskell `[String]` argument
 list through `System.Process.proc`; the code does not construct a shell command
 that is parsed a second time
-([`runCapturedProcess`](../validator/SubmissionValidation.hs#L680-L746)). The
+([`runCapturedProcess`](../validator/SubmissionValidation.hs#L690-L756)). The
 command lines below are displayed as text only to make those argument lists
 readable.
 
@@ -196,7 +196,7 @@ the compiler or inventing a path; it only decodes Cabal's report. The selected
 GHC is independently run with `--numeric-version`, and `discoverToolchain`
 requires the result to equal `9.10.3`
 ([`discoverToolchain`](../validator/SubmissionValidation.hs#L347-L431),
-[`findBuildCompiler`](../validator/SubmissionValidation.hs#L894-L913)).
+[`findBuildCompiler`](../validator/SubmissionValidation.hs#L904-L923)).
 
 Cabal reports the store database, but not this project's local in-place
 database. The validator derives local database candidates from the checker
@@ -338,7 +338,7 @@ uses `--make` so GHC follows the wrapper's import of `Submission`, but appends:
 GHC parses, renames, typechecks, and applies the Safe Haskell/package rules, but
 writes no `.o` or `.hi`. The temporary directory is then deleted
 ([`validateSubmission`](../validator/SubmissionValidation.hs#L148-L171),
-[`compilerModeArguments`](../validator/SubmissionValidation.hs#L638-L645)).
+[`compilerModeArguments`](../validator/SubmissionValidation.hs#L648-L655)).
 
 ### `baselines`
 
@@ -412,11 +412,11 @@ drawn as separate compilation concepts.
 | --- | --- | --- |
 | [`prepareSubmission`](../validator/SubmissionValidation.hs#L173-L220) | Submission path -> failure or `PreparedSubmission` containing bytes, project root, and `Toolchain` | Makes validation and baseline compilation use the same source checks and exact toolchain. The tournament calls its two halves, `checkSubmissionSource` and `discoverBuildToolchain`, separately, so it discovers the toolchain only once. |
 | [`findProjectRoot`](../validator/SubmissionValidation.hs#L326-L345) | Running `...\osgt.exe` -> `C:\Users\Vadim\Downloads\OSGT Tournament` | Anchors project metadata and runner source to the checker build, not the caller's directory. |
-| [`checkerCompilerVersion`, `findBuildCompiler`](../validator/SubmissionValidation.hs#L894-L913) | Checker built by GHC 9.10.3 -> `...\ghc-9.10.3.exe` | Requests a compiler compatible with the checker's package databases. |
+| [`checkerCompilerVersion`, `findBuildCompiler`](../validator/SubmissionValidation.hs#L904-L923) | Checker built by GHC 9.10.3 -> `...\ghc-9.10.3.exe` | Requests a compiler compatible with the checker's package databases. |
 | [`discoverToolchain`](../validator/SubmissionValidation.hs#L347-L431) | Checker-relative project root -> populated `Toolchain` | Coordinates Cabal discovery, version verification, and exact package selection. |
-| [`sanitizedEnvironment`](../validator/SubmissionValidation.hs#L874-L883) | Parent environment -> environment without `GHC_ENVIRONMENT`, `GHC_PACKAGE_PATH`, or `GHCRTS` | Prevents ambient settings from changing package lookup or compiler behavior. |
-| [`runCapturedProcess`](../validator/SubmissionValidation.hs#L680-L746) | Timeout, working directory, executable, `[String]` -> `ProcessResult` | Runs Cabal/GHC without shell parsing, captures bounded output, and enforces the stage timeout by killing the command's process group. |
-| [`requireSuccessfulEnvironmentCommand`](../validator/SubmissionValidation.hs#L813-L833) | Cabal/GHC version-check `ProcessResult` -> stdout bytes or exception | Toolchain setup cannot continue from partial or failed discovery output. |
+| [`sanitizedEnvironment`](../validator/SubmissionValidation.hs#L884-L893) | Parent environment -> environment without `GHC_ENVIRONMENT`, `GHC_PACKAGE_PATH`, or `GHCRTS` | Prevents ambient settings from changing package lookup or compiler behavior. |
+| [`runCapturedProcess`](../validator/SubmissionValidation.hs#L690-L756) | Timeout, working directory, executable, `[String]` -> `ProcessResult` | Runs Cabal/GHC without shell parsing, captures bounded output, and enforces the stage timeout by killing the command's process group. |
+| [`requireSuccessfulEnvironmentCommand`](../validator/SubmissionValidation.hs#L823-L843) | Cabal/GHC version-check `ProcessResult` -> stdout bytes or exception | Toolchain setup cannot continue from partial or failed discovery output. |
 | [`parseKeyValueLines`](../validator/SubmissionValidation.hs#L545-L553) | `"compiler-id: ghc-9.10.3"` -> `("compiler-id", "ghc-9.10.3")` | Decodes `cabal path`; it does not interpret package registrations. |
 | [`findPublicPackage`, `readPublicDescriptions`](../validator/SubmissionValidation.hs#L433-L466) | Candidate local databases -> one `(database, PackageDescription)` | Chooses the database containing the exact public API build. |
 | [`readPublicDescription`](../validator/SubmissionValidation.hs#L504-L533) | Public `.conf` -> API and base unit IDs | Supplies the exact units that submitted compilation may expose. |
@@ -428,13 +428,13 @@ drawn as separate compilation concepts.
 
 | Function/value | Typical input -> output | Compilation meaning / next consumer |
 | --- | --- | --- |
-| [`submissionWrapperSource`](../validator/SubmissionValidation.hs#L931-L943) | Constant text -> generated `CheckSubmission.hs` | Forces `Submission.submission` to exist at public type `GameAPI.Bot` without evaluating it. |
+| [`submissionWrapperSource`](../validator/SubmissionValidation.hs#L941-L953) | Constant text -> generated `CheckSubmission.hs` | Forces `Submission.submission` to exist at public type `GameAPI.Bot` without evaluating it. |
 | [`validateSubmission`](../validator/SubmissionValidation.hs#L148-L171) | Timeout + submission path -> `ValidationResult` | Runs shared preparation, creates the validation workspace, and selects `TypecheckOnly`; it never links or runs the bot. |
-| [`runCompiler`](../validator/SubmissionValidation.hs#L577-L636) | Mode, workspace, `Toolchain`, `CheckSubmission.hs` -> `ProcessResult` | Builds the restricted submission GHC argument list. It intentionally omits `toolchainRunnerUnitId`. |
-| [`compilerModeArguments`](../validator/SubmissionValidation.hs#L638-L645) | `TypecheckOnly` -> no code/interfaces; `ObjectCode` -> objects/interfaces but no link; `ObjectCodeForUnit` -> the same as a named package unit | Selects how far the same restricted `--make` compilation proceeds. |
-| [`ghcInternalPackageArguments`](../validator/SubmissionValidation.hs#L667-L678) | Current GHC 9.10.3 -> trust then hide `ghc-internal` | Lets Safe Haskell trust `base`'s implementation dependency without making `GHC.Internal.*` importable. |
+| [`runCompiler`](../validator/SubmissionValidation.hs#L577-L646) | Mode, workspace, `Toolchain`, `CheckSubmission.hs` -> `ProcessResult` | Builds the restricted submission GHC argument list. It intentionally omits `toolchainRunnerUnitId`. |
+| [`compilerModeArguments`](../validator/SubmissionValidation.hs#L648-L655) | `TypecheckOnly` -> no code/interfaces; `ObjectCode` -> objects/interfaces but no link; `ObjectCodeForUnit` -> the same as a named package unit | Selects how far the same restricted `--make` compilation proceeds. |
+| [`ghcInternalPackageArguments`](../validator/SubmissionValidation.hs#L677-L688) | Current GHC 9.10.3 -> trust then hide `ghc-internal` | Lets Safe Haskell trust `base`'s implementation dependency without making `GHC.Internal.*` importable. |
 | [`classifyCompilation`](../validator/SubmissionValidation.hs#L260-L316) | Submission `ProcessResult` -> `ValidationResult`, possibly after probe | Distinguishes rejected source from a broken compiler/package environment. |
-| [`trustedProbeSource`](../validator/SubmissionValidation.hs#L945-L956) | Constant text -> known-good `Submission.hs` | Gives the diagnostic probe a source known to satisfy the public interface. |
+| [`trustedProbeSource`](../validator/SubmissionValidation.hs#L955-L966) | Constant text -> known-good `Submission.hs` | Gives the diagnostic probe a source known to satisfy the public interface. |
 
 ### Runner compilation, linking, and handoff
 
@@ -443,6 +443,6 @@ drawn as separate compilation concepts.
 | [`runBaselines`](../validator/SubmissionBenchmarks.hs#L132-L146) | Submission path -> `BaselineReport` | Shares preflight, then owns the lifetime of one `osgt-baselines-*` directory. |
 | [`compileAndRun`](../validator/SubmissionBenchmarks.hs#L148-L211) | `PreparedSubmission` + workspace -> report | Orchestrates object generation, source removal, repository-controlled source copy, runner build, and match handoff. |
 | [`requireObjectFile`](../validator/SubmissionBenchmarks.hs#L216-L222) | Expected `Submission.hi`/`.o` path -> `()` or exception | Refuses to cross the trust boundary unless GHC actually produced both required artifacts. |
-| [`runnerCompilerArguments`](../validator/SubmissionValidation.hs#L647-L665) | Full `Toolchain` -> package-selection `[String]` | Adds the runner ID to base and public IDs; reused by runner compile and link, including the tournament runner. |
+| [`runnerCompilerArguments`](../validator/SubmissionValidation.hs#L657-L675) | Full `Toolchain` -> package-selection `[String]` | Adds the runner ID to base and public IDs; reused by runner compile and link, including the tournament runner. |
 | [`buildRunner`](../validator/SubmissionBenchmarks.hs#L224-L324) | Workspace + `Toolchain` -> executable path or failure report | Compiles the repository-controlled `Main.hs` to `Main.o`, then separately links it with `Submission.o`. |
 | [`runnerArguments`](../validator/SubmissionBenchmarks.hs#L399-L403) | `DevelopmentMatch Cooperate 1 (MatchId 1)` -> `["cooperate", "1"]` | Demonstrates the runtime boundary: compile-time unit IDs are gone once the executable exists. |

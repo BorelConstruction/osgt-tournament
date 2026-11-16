@@ -599,17 +599,27 @@ runCompiler compilerMode timeoutSeconds workingDirectory Toolchain {toolchainCom
       , "-package-db"
       , toolchainLocalPackageDb
       , "-hide-all-packages"
-      , "-package-id"
-      , toolchainBaseUnitId
-      , "-package-id"
-      , toolchainApiUnitId
       , "-trust"
       , "base"
+      -- Trusting by package name also covers the private sublibraries that
+      -- GameAPI's implementation lives in. But -trust also exposes one unit
+      -- with that name. All of this package's libraries share the name
+      -- osgt-tournament, and GHC chooses among them by package-database
+      -- order, which a rebuild can change. That choice can be
+      -- runner-internal, making Strategy's hidden constructors importable.
+      -- Hide every unit of that name again, then expose the exact permitted
+      -- units by ID; GHC applies these flags in order.
       , "-trust"
+      , "osgt-tournament"
+      , "-hide-package"
       , "osgt-tournament"
       ]
         ++ ghcInternalPackageArguments
-        ++ [ "-XHaskell2010"
+        ++ [ "-package-id"
+           , toolchainBaseUnitId
+           , "-package-id"
+           , toolchainApiUnitId
+           , "-XHaskell2010"
            , "-XSafe"
            , "-fpackage-trust"
            , "-fno-defer-type-errors"

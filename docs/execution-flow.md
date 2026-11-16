@@ -58,8 +58,8 @@ trust, no deferred type errors, and only `base` plus the public `GameAPI`
 package. The generated `CheckSubmission.hs` imports the copied `Submission.hs`
 and binds `Submission.submission` at type `GameAPI.Bot`. That makes GHC check the
 module name, export, and type without evaluating the value
-([`submissionWrapperSource`](../validator/SubmissionValidation.hs#L929-L941),
-[`runCompiler`](../validator/SubmissionValidation.hs#L577-L643)).
+([`submissionWrapperSource`](../validator/SubmissionValidation.hs#L939-L951),
+[`runCompiler`](../validator/SubmissionValidation.hs#L577-L653)).
 
 | Stage | `validate` | `baselines` |
 | --- | --- | --- |
@@ -99,7 +99,7 @@ The individual tool and compiler invocations are:
    the primary compile is reported immediately and does not run the probe. Any
    probe artifacts are disposable and never enter a runner
    ([`classifyCompilation`](../validator/SubmissionValidation.hs#L260-L316),
-   [`trustedProbeSource`](../validator/SubmissionValidation.hs#L943-L954)).
+   [`trustedProbeSource`](../validator/SubmissionValidation.hs#L953-L964)).
 
 4. **Baseline submission object generation.** `compileAndRun` creates temporary
    `Submission.hs` and `CheckSubmission.hs`, then runs GHC `--make` with
@@ -143,7 +143,7 @@ wall timeout; each match process has five seconds. `runCapturedProcess` drains
 bounded stdout/stderr concurrently, starts each command in its own process
 group, and kills that group when the command exits or times out
 ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L125-L129),
-[`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L680-L811)).
+[`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L690-L821)).
 The toolchain setup commands also have 30-second timeouts, but a setup timeout
 is an initialization error, not a submission or match `timeout` status.
 These process boundaries provide timeouts and cleanup, not a filesystem,
