@@ -341,22 +341,48 @@ strategies. Using the same masters, match ID, settings, strategies, and
 software produces the same stop decisions and bot behavior. `MatchResult`
 records the actions and payoffs.
 
-**Planned next: counting simulate calls.** Because repeated simulation can now
-run without bound, the runner will count every `simulate` call of a final bot
-run, including calls that stop, and end the run once the count passes a
-hidden cap. That ending is a failure of its own kind, scored like a timeout.
+### 8.6 Simulate-call limit
+
+Adopted 2026-11-18, right after 8.5. Because repeated simulation can now run
+without bound, every final bot run has a limit `L` on its `simulate` calls.
+The run counts every call it starts, at every nesting level, including calls
+that stop and calls made by the bots it simulates. Calls 1 through `L` proceed
+as in 8.5. Call `L + 1` ends the run before it takes a stop decision, by
+throwing a runner-private exception. Strategies cannot catch it, because
+catching needs `IO` and the exception type is not exported. Ending the run
+this way is its own outcome, `simulation_limit`, scored like a timeout (as
+`D`) and kept distinct in every log. The count is recorded for every run that
+reports one.
+
+Reasons:
+
+- A count is deterministic where a clock is not. A run that multiplies its
+  simulations is classified the same way on every machine and under any load,
+  and reruns with the same seeds reproduce it exactly.
+- It is fast. In the development container a run reaches 100,000 calls in
+  about 0.1 seconds, including process start-up, instead of using up the whole
+  wall-clock limit. That matters when a strategy that blows up plays many
+  matches.
+- Counting calls that stop keeps the rule simple: a run may start at most `L`
+  simulate calls. It also bounds how many stop decisions a run can draw.
+
 The wall-clock limit stays as a backstop for long computations that make no
-calls. A count is deterministic where a clock is not, so a blow-up is
-classified the same way on every machine, and it is caught quickly instead of
-costing the whole time limit. The code is arranged for this: `runBot` creates
-the per-run state behind `simulate` (the shared stop decisions and bot
-generator) once per run, which is where the counter goes. `FinalRunSetup`,
-which the tournament parent sends to each child, is where the cap goes. The
-project still needs general CPU and memory limits.
+simulate calls. The count includes calls made inside simulations, so a bot
+whose simulations multiply also ends the runs of bots that simulate it, as a
+timeout would.
+
+The development suite uses `L = 100000` (`development-v6`). That is far above
+what any strategy whose simulations do not multiply needs: a chain of
+simulations makes four calls on average at `p = 1/5`. Like `p` and the time
+limits, the value is not reported to models; `baselines` names the run that
+went over the limit but not the limit. The tournament takes `L` from its
+configuration (Section 31).
+
+The project still needs general CPU and memory limits.
 
 ## 9. Development Baselines
 
-Development baseline set `development-v5` is fixed and visible. It contains
+Development baseline set `development-v6` is fixed and visible. It contains
 the baseline strategies in the project specification's table:
 
 | Public name | Specification name | Behavior |
@@ -437,8 +463,10 @@ from 1/3 to 1/5, so the expected sampled depth rises from 2 to 4. The schedule,
 seeds, and match IDs are unchanged, but the sampled depths, and therefore the
 results, differ from version 3. Version 5 replaces the sampled depth with a
 stop decision at every simulate call (Section 8.5) and keeps the schedule,
-seeds, match IDs, and `p`; its results differ from version 4. The suite uses
-`p = 1/5` and permanent match-ID blocks:
+seeds, match IDs, and `p`; its results differ from version 4. Version 6 adds
+the limit of 100,000 simulate calls per final bot run (Section 8.6). Stop
+decisions and draws are unchanged, so only a run that reaches the limit ends
+differently. The suite uses `p = 1/5` and permanent match-ID blocks:
 
 | Baseline | Match IDs |
 | --- | ---: |
@@ -616,7 +644,7 @@ eight):
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v5",
+  "baseline_set": "development-v6",
   "settings": {
     "repetitions_per_baseline": 10,
     "simulation_depth_stop_probability": "1/5"
@@ -638,16 +666,20 @@ eight):
 Joint-action keys are always ordered submission/baseline. Once match execution
 begins, `--include-matches` adds a top-level `matches` array; each completed
 record contains `baseline`, `repetition`, `match_id`, `submission_action`,
-`baseline_action`, `submission_payoff`, and `baseline_payoff`. Version 5
-removed `sampled_simulation_depth`, because a match no longer has one depth.
-Failures during preflight, submission compilation, or runner construction omit
-the field even when the option was supplied. This option is for researcher debugging and
-archival use. Simulation-call counts and runtime telemetry are not part of this
-milestone.
+`baseline_action`, `submission_payoff`, `baseline_payoff`,
+`submission_simulate_calls`, and `baseline_simulate_calls`. Version 5 removed
+`sampled_simulation_depth`, because a match no longer has one depth, and
+version 6 added the two call counts. Failures during preflight, submission
+compilation, or runner construction omit the field even when the option was
+supplied. This option is for researcher debugging and archival use. Runtime
+telemetry is not part of this milestone.
 
-Failure status is `compile_error`, `link_error`, `runtime_error`, `timeout`, or
-`error`. A failure object identifies the phase and, for a match failure, the
-baseline, repetition, and match ID. Evaluation fails fast:
+Failure status is `compile_error`, `link_error`, `runtime_error`,
+`simulation_limit`, `timeout`, or `error`. `simulation_limit` means a final bot
+run went over the simulate-call limit (Section 8.6); its diagnostic says
+whether that was the submission's run or the baseline's run while playing the
+submission, and does not state the limit. A failure object identifies the
+phase and, for a match failure, the baseline, repetition, and match ID. Evaluation fails fast:
 it retains aggregates and requested records for completed matches, but never
 maps a failed compilation or execution to an action or payoff. Success exits 0,
 a submission compile error exits 1, and all other failures exit 2.
@@ -967,7 +999,8 @@ Section 31 lists the fields that the tournament command writes. Settings that
 are the same for every match, such as the stop probability and the randomness
 format version, appear once in the run's summary. The configuration and the
 written match list identify the match list, so there is no separate version
-number. Simulation-call counts are not recorded yet.
+number. Simulate-call counts are recorded as `simulate_calls_a` and
+`simulate_calls_b`.
 
 ## 25. Repository Layout
 
@@ -1019,8 +1052,8 @@ Resolve these before freezing the main experiment.
 1. Exact Haskell strategy type signature.
 2. Exact opponent-simulation API.
 3. General CPU, memory, and wall-clock limits beyond the adopted per-call
-   stops. The tournament's per-run wall-clock limit is in Section 31, and a
-   simulate-call cap is planned (Section 8.5); CPU and memory limits remain
+   stops and simulate-call limit (Sections 8.5 and 8.6). The tournament's
+   per-run wall-clock limit is in Section 31; CPU and memory limits remain
    open.
 4. Whether the experiment needs random inputs beyond the adopted stop stream and bounded-integer bot sampler.
 5. Sandbox restrictions.
@@ -1182,11 +1215,12 @@ cabal run osgt -- baselines PATH [--include-matches]
 ```
 
 It always emits one JSON object and always runs the complete
-`development-v5` registry described in Section 9. There is no `--json` flag,
+`development-v6` registry described in Section 9. There is no `--json` flag,
 human-output mode, baseline selector, or option for changing repetitions,
 randomness, depth, or limits. The fixed submission-compilation timeout is 30
 seconds, as is the timeout for each runner compiler or linker invocation. Each
-match has a fixed 5-second wall-clock timeout.
+match has a fixed 5-second wall-clock timeout, and each final bot run the fixed
+simulate-call limit of Section 8.6.
 
 The validation and baseline-build paths share one source-preparation preflight:
 the `.hs` requirement, 1 MiB limit, UTF-8 decoding, literal `{-#` rejection,
@@ -1211,8 +1245,10 @@ already restricted interface and object. The submission is compiled once for
 the entire suite.
 
 The command starts a fresh child process of that executable for each of the 80
-planned matches. A compilation, link, protocol, runtime, or timeout failure
-stops the suite immediately. It is reported distinctly with its phase and match
+planned matches. The child performs the submission's run and then the
+baseline's run with `Match.runFinalBot`, so it can report which run went over
+the simulate-call limit. A compilation, link, protocol, runtime,
+simulate-call-limit, or timeout failure stops the suite immediately. It is reported distinctly with its phase and match
 context, while any completed aggregates and researcher-requested match records
 remain in the response. No failure is converted to an action or score.
 
@@ -1248,7 +1284,8 @@ strategy listed first in the configuration plays A.
 
 **Configuration.** The configuration must state every setting that affects
 matches or scores: the repetitions per pair, the simulation stop probability as
-an exact fraction, self-play, and the per-run time limit. It has no defaults and
+an exact fraction, the simulate-call limit per run (`simulate_call_limit`, at
+least 1), self-play, and the per-run time limit. It has no defaults and
 rejects unknown fields. Strategy IDs must be unique, and relative paths are
 read from the configuration file's directory.
 
@@ -1273,11 +1310,13 @@ code is 1, and the configuration must change, which changes the match list.
 
 **Execution.** Matches run one at a time. For each match, the parent derives
 each position's run setup with `Match.finalRunSetup`, the function that
-`runMatch` uses: the stop probability and that position's stop seed and bot
-seed. It then performs the two final bot runs in separate fresh child
-processes. On standard input it sends each child only that run's acting and
-opposing positions and its setup, as one `OSGT_RUN_REQUEST_V2` line that
-`TournamentChild` both writes and reads. No child process holds a master seed,
+`runMatch` uses: the stop probability, the simulate-call limit, and that
+position's stop seed and bot seed. It then performs the two final bot runs in
+separate fresh child processes. On standard input it sends each child only
+that run's acting and opposing positions and its setup, as one
+`OSGT_RUN_REQUEST_V3` line that `TournamentChild` both writes and reads. The
+child answers with one `OSGT_RUN_V2` line that also reports the run's
+simulate calls. No child process holds a master seed,
 and no derived seed appears in a process argument list. Both `runMatch` and
 the child call `Match.runFinalBot`, so splitting a match into two processes
 gives the same actions. A core test checks this, and the integration test
@@ -1291,7 +1330,9 @@ development suite's 5-second limit per match.
 
 **Failures.** A run that throws an exception is `error`. This includes an
 exception raised by a bot it simulated, because `simulate` does not catch
-exceptions. A run that exceeds its limit is `timeout`. A child that exits
+exceptions. A run that starts more simulate calls than `simulate_call_limit`
+allows is `simulation_limit`; the count includes calls made by the bots it
+simulated. A run that exceeds its time limit is `timeout`. A child that exits
 abnormally without a response is `crashed`. Before the first match, the
 command checks that the runner refuses a malformed request correctly, so a
 later abnormal exit can be attributed to the bot run. A malformed runner
@@ -1303,7 +1344,9 @@ Prisoner's Dilemma payoffs, no bot gains by failing, because a failure scores
 exactly like `D`. No bot gains by making its opponent's run fail, because an
 opponent's `D` never pays more than its `C`. Each row of `matches.jsonl` keeps
 the failure visible through `status_x`, a null `action_x`, and
-`failure_detail_x`, beside `scored_action_x` and `payoff_x`.
+`failure_detail_x`, beside `scored_action_x` and `payoff_x`. `simulate_calls_x`
+records the run's simulate calls when the child reported them: for a
+completed run, and for `simulation_limit`, where it is the limit plus one.
 
 A strategy's total payoff adds up its payoff from every match. In a match
 against its own copy, it receives the mean of the two positions' payoffs, so
@@ -1325,6 +1368,5 @@ runs that finish close to their wall-clock limit.
 
 **Limitations.** The command imposes no memory or CPU limit, and wall-clock
 timing depends on machine load, which running one process at a time reduces.
-It does not count simulation calls yet (Sections 8.5 and 24). It cannot run matches in
-parallel or resume an interrupted tournament. As with Section 30, run the
+It cannot run matches in parallel or resume an interrupted tournament. As with Section 30, run the
 whole command in an external sandbox for untrusted submissions.

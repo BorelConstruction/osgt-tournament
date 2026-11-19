@@ -70,6 +70,7 @@ import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
 import System.IO (IOMode (WriteMode), hFlush, hPutStrLn, stderr, withFile)
 import System.IO.Temp (withSystemTempDirectory)
+import Text.Read (readMaybe)
 import Tournament
   ( CompletedMatch (..)
   , PlannedMatch (..)
@@ -121,9 +122,13 @@ data StrategyCompilation = StrategyCompilation
   , compilationResult :: ValidationResult
   }
 
--- | A completed match together with how long each run's child process took.
+-- | A completed match together with each run's simulate calls, as its child
+-- process reported them (unknown when the run errored, timed out, or
+-- crashed), and how long each run's child process took.
 data MatchRecord = MatchRecord
   { recordMatch :: !CompletedMatch
+  , recordSimulateCallsA :: !(Maybe Int)
+  , recordSimulateCallsB :: !(Maybe Int)
   , recordRuntimeMillisecondsA :: !Integer
   , recordRuntimeMillisecondsB :: !Integer
   }
@@ -454,7 +459,7 @@ checkRunnerProtocol
 checkRunnerProtocol workingDirectory environment executable = do
   result <-
     runCapturedProcessWithInput
-      (Just (BS8.pack "OSGT_RUN_REQUEST_V2 probe\n"))
+      (Just (BS8.pack "OSGT_RUN_REQUEST_V3 probe\n"))
       buildTimeoutSeconds
       workingDirectory
       environment
@@ -476,7 +481,7 @@ checkRunnerProtocol workingDirectory environment executable = do
           )
   where
     isBadRequest output =
-      "OSGT_RUN_V1 bad_request " `BS.isPrefixOf` capturedBytes output
+      "OSGT_RUN_V2 bad_request " `BS.isPrefixOf` capturedBytes output
 
 -- | Find the ghc-pkg that belongs to the selected compiler, in the compiler's
 -- own directory, and require it to report the same version.
@@ -622,6 +627,7 @@ playMatch config seeds environment executable planned = do
         MatchConfig
           { matchId = plannedMatchId planned
           , matchSimulationDepthStopProbability = configStopProbability config
+          , matchSimulateCallLimit = configSimulateCallLimit config
           }
       runFor acting opponent position =
         runFinalBotProcess
@@ -634,10 +640,10 @@ playMatch config seeds environment executable planned = do
   runA <- runFor (plannedStrategyA planned) (plannedStrategyB planned) BotA
   case runA of
     Left diagnostics -> pure (Left diagnostics)
-    Right (outcomeA, runtimeA) -> do
+    Right (outcomeA, callsA, runtimeA) -> do
       runB <- runFor (plannedStrategyB planned) (plannedStrategyA planned) BotB
       pure $ do
-        (outcomeB, runtimeB) <- runB
+        (outcomeB, callsB, runtimeB) <- runB
         pure
           MatchRecord
             { recordMatch =
@@ -646,13 +652,16 @@ playMatch config seeds environment executable planned = do
                   , completedOutcomeA = outcomeA
                   , completedOutcomeB = outcomeB
                   }
+            , recordSimulateCallsA = callsA
+            , recordSimulateCallsB = callsB
             , recordRuntimeMillisecondsA = runtimeA
             , recordRuntimeMillisecondsB = runtimeB
             }
 
 -- | Perform one final bot run in a fresh child process and classify its
 -- outcome. The request travels on standard input, so the run's derived seeds
--- never appear in a process argument list.
+-- never appear in a process argument list. Returns the outcome, the simulate
+-- calls the child reported, and the elapsed wall-clock time.
 runFinalBotProcess
   :: Int
   -> [(String, String)]
@@ -660,7 +669,7 @@ runFinalBotProcess
   -> Int
   -> Int
   -> FinalRunSetup
-  -> IO (Either InfrastructureFailure (RunOutcome, Integer))
+  -> IO (Either InfrastructureFailure (RunOutcome, Maybe Int, Integer))
 runFinalBotProcess timeoutSeconds environment executable acting opponent setup = do
   let request = BS8.pack (renderRunRequest acting opponent setup ++ "\n")
   started <- getMonotonicTimeNSec
@@ -674,39 +683,54 @@ runFinalBotProcess timeoutSeconds environment executable acting opponent setup =
       []
   finished <- getMonotonicTimeNSec
   let elapsedMilliseconds = toInteger ((finished - started) `div` 1000000)
-  pure (fmap (\outcome -> (outcome, elapsedMilliseconds)) (classifyRun result))
+  pure
+    ( fmap
+        (\(outcome, calls) -> (outcome, calls, elapsedMilliseconds))
+        (classifyRun result)
+    )
 
--- | Map a child process result to a run outcome. A timeout or an abnormal exit
--- is a failed run, which scoring counts as defection. A normal exit without a
--- valid response means the runner itself is broken, which stops the
--- tournament instead of being charged to a bot.
-classifyRun :: ProcessResult -> Either InfrastructureFailure RunOutcome
-classifyRun (ProcessExceededTime _ _) = Right (RunFailed RunTimedOut)
+-- | Map a child process result to a run outcome and the run's simulate calls,
+-- when the child reported them. A run over the simulate-call limit, a timeout,
+-- or an abnormal exit is a failed run, which scoring counts as defection. A
+-- normal exit without a valid response means the runner itself is broken,
+-- which stops the tournament instead of being charged to a bot.
+classifyRun :: ProcessResult -> Either InfrastructureFailure (RunOutcome, Maybe Int)
+classifyRun (ProcessExceededTime _ _) = Right (RunFailed RunTimedOut, Nothing)
 classifyRun (ProcessCompleted (ExitFailure code) _ standardError) =
-  Right (RunFailed (RunCrashed code (oneLineExcerpt (capturedBytes standardError))))
+  Right (RunFailed (RunCrashed code (oneLineExcerpt (capturedBytes standardError))), Nothing)
 classifyRun (ProcessCompleted ExitSuccess standardOutput standardError) =
   case parseRunResponse standardOutput of
     Left message -> Left (message : compilerDiagnostics standardOutput standardError)
     Right outcome -> Right outcome
 
-parseRunResponse :: CapturedOutput -> Either String RunOutcome
+-- | Read the child's one response line (see 'TournamentChild').
+parseRunResponse :: CapturedOutput -> Either String (RunOutcome, Maybe Int)
 parseRunResponse CapturedOutput {capturedBytes, capturedWasTruncated}
   | capturedWasTruncated = Left "the tournament runner's output exceeded 1 MiB"
   | otherwise =
       case lines (decodeLenient capturedBytes) of
         [line] ->
-          case stripPrefix "OSGT_RUN_V1 " line of
-            Just "ok C" -> Right (RunCompleted C)
-            Just "ok D" -> Right (RunCompleted D)
+          case stripPrefix "OSGT_RUN_V2 " line of
             Just response
               | Just message <- stripPrefix "error " response ->
-                  Right (RunFailed (RunRaisedException message))
+                  Right (RunFailed (RunRaisedException message), Nothing)
               | Just message <- stripPrefix "bad_request " response ->
                   Left ("the tournament runner refused its request: " ++ message)
-            _ -> Left malformed
+              | otherwise ->
+                  case words response of
+                    ["ok", "C", callsText] -> withCalls (RunCompleted C) callsText
+                    ["ok", "D", callsText] -> withCalls (RunCompleted D) callsText
+                    ["simulation_limit", callsText] ->
+                      withCalls (RunFailed RunExceededSimulateCalls) callsText
+                    _ -> Left malformed
+            Nothing -> Left malformed
         _ -> Left malformed
   where
     malformed = "the tournament runner returned malformed output"
+    withCalls outcome callsText =
+      case readMaybe callsText of
+        Just calls | calls >= 0 -> Right (outcome, Just calls)
+        _ -> Left malformed
 
 oneLineExcerpt :: BS.ByteString -> String
 oneLineExcerpt =
@@ -797,6 +821,7 @@ settingsValue config =
   object
     [ "repetitions_per_pair" .= configRepetitionsPerPair config
     , "simulation_depth_stop_probability" .= rationalText (configStopProbability config)
+    , "simulate_call_limit" .= configSimulateCallLimit config
     , "include_self_play" .= configIncludeSelfPlay config
     , "run_timeout_seconds" .= configRunTimeoutSeconds config
     , "failed_run_scored_as" .= ("defect" :: String)
@@ -835,6 +860,7 @@ strategyResultValue entry summary =
           [ "cooperate" .= summaryCooperatedRuns summary
           , "defect" .= summaryDefectedRuns summary
           , "error" .= summaryErrorRuns summary
+          , "simulation_limit" .= summarySimulationLimitRuns summary
           , "timeout" .= summaryTimeoutRuns summary
           , "crashed" .= summaryCrashedRuns summary
           ]
@@ -869,24 +895,25 @@ plannedMatchValue strategies planned =
 -- when it failed; @scored_action_x@ is the action used for payoffs, so the
 -- failure-as-defection rule stays visible in every row.
 matchRecordValue :: [StrategyEntry] -> MatchRecord -> Value
-matchRecordValue strategies MatchRecord {recordMatch, recordRuntimeMillisecondsA, recordRuntimeMillisecondsB} =
+matchRecordValue strategies MatchRecord {recordMatch, recordSimulateCallsA, recordSimulateCallsB, recordRuntimeMillisecondsA, recordRuntimeMillisecondsB} =
   object
     ( [ "match_id" .= matchIdentifier (plannedMatchId planned)
       , "repetition" .= plannedRepetition planned
       , "strategy_a_id" .= strategyIdAt strategies (plannedStrategyA planned)
       , "strategy_b_id" .= strategyIdAt strategies (plannedStrategyB planned)
       ]
-        ++ runFields "a" (completedOutcomeA recordMatch) payoffA recordRuntimeMillisecondsA
-        ++ runFields "b" (completedOutcomeB recordMatch) payoffB recordRuntimeMillisecondsB
+        ++ runFields "a" (completedOutcomeA recordMatch) payoffA recordSimulateCallsA recordRuntimeMillisecondsA
+        ++ runFields "b" (completedOutcomeB recordMatch) payoffB recordSimulateCallsB recordRuntimeMillisecondsB
     )
   where
     planned = completedPlan recordMatch
     (payoffA, payoffB) = scoredPayoffs recordMatch
-    runFields suffix outcome payoffValue runtime =
+    runFields suffix outcome payoffValue simulateCalls runtime =
       [ fieldName "status" suffix .= runStatusText outcome
       , fieldName "action" suffix .= returnedActionValue outcome
       , fieldName "scored_action" suffix .= actionText (scoredAction outcome)
       , fieldName "payoff" suffix .= payoffValue
+      , fieldName "simulate_calls" suffix .= simulateCalls
       , fieldName "runtime_ms" suffix .= runtime
       , fieldName "failure_detail" suffix .= failureDetail outcome
       ]
@@ -899,6 +926,7 @@ returnedActionValue (RunFailed _) = Null
 failureDetail :: RunOutcome -> Maybe String
 failureDetail (RunCompleted _) = Nothing
 failureDetail (RunFailed (RunRaisedException message)) = Just message
+failureDetail (RunFailed RunExceededSimulateCalls) = Nothing
 failureDetail (RunFailed RunTimedOut) = Nothing
 failureDetail (RunFailed (RunCrashed code errorOutput)) =
   Just ("exit code " ++ show code ++ "; stderr: " ++ errorOutput)
@@ -906,6 +934,7 @@ failureDetail (RunFailed (RunCrashed code errorOutput)) =
 runStatusText :: RunOutcome -> String
 runStatusText (RunCompleted _) = "ok"
 runStatusText (RunFailed (RunRaisedException _)) = "error"
+runStatusText (RunFailed RunExceededSimulateCalls) = "simulation_limit"
 runStatusText (RunFailed RunTimedOut) = "timeout"
 runStatusText (RunFailed (RunCrashed _ _)) = "crashed"
 

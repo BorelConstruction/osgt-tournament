@@ -60,13 +60,13 @@ digraph ReportConstruction {
       color="#9b7a2f"
     ];
     run_match [
-      label="runner: runMatch\nproduces MatchResult\nA/B actions/payoffs",
+      label="runner: runFinalBot\ntwo FinalRunResults\nactions, payoffs, calls",
       style="rounded,filled",
       fillcolor="#fff5d9",
       color="#9b7a2f"
     ];
     render_result [
-      label="renderResult\nOSGT_MATCH_V2 text\n(five fields)",
+      label="resultLine/limitLine\nOSGT_MATCH_V3 text\n(ok or limit line)",
       style="rounded,filled",
       fillcolor="#fff5d9",
       color="#9b7a2f"
@@ -76,7 +76,7 @@ digraph ReportConstruction {
       label="ProcessResult\nexit/timeout + CapturedOutput"
     ];
     parse_child [
-      label="parseChildResult\nproduces ChildMatchResult\nA/B actions/payoffs",
+      label="parseChildResult\nproduces ChildOutcome\nresult or limited run",
       style="rounded,filled",
       fillcolor="#fff5d9",
       color="#9b7a2f"

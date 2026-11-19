@@ -22,6 +22,7 @@ main = do
       MatchConfig
         { matchId = MatchId 1
         , matchSimulationDepthStopProbability = 1 % 3
+        , matchSimulateCallLimit = 100000
         }
       SubmissionA.submission
       SubmissionB.submission

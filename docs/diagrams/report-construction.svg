@@ -256,17 +256,17 @@
 <g id="node4" class="node">
 <title>run_match</title>
 <path fill="#fff5d9" stroke="#9b7a2f" stroke-width="1.1" d="M805.86,-787.18C805.86,-787.18 682.14,-787.18 682.14,-787.18 676.14,-787.18 670.14,-781.18 670.14,-775.18 670.14,-775.18 670.14,-750.22 670.14,-750.22 670.14,-744.22 676.14,-738.22 682.14,-738.22 682.14,-738.22 805.86,-738.22 805.86,-738.22 811.86,-738.22 817.86,-744.22 817.86,-750.22 817.86,-750.22 817.86,-775.18 817.86,-775.18 817.86,-781.18 811.86,-787.18 805.86,-787.18"/>
-<text xml:space="preserve" text-anchor="middle" x="744" y="-770.73" font-family="Arial" font-size="10.50" fill="#172333">runner: runMatch</text>
-<text xml:space="preserve" text-anchor="middle" x="744" y="-758.73" font-family="Arial" font-size="10.50" fill="#172333">produces MatchResult</text>
-<text xml:space="preserve" text-anchor="middle" x="744" y="-746.73" font-family="Arial" font-size="10.50" fill="#172333">A/B actions/payoffs</text>
+<text xml:space="preserve" text-anchor="middle" x="744" y="-770.73" font-family="Arial" font-size="10.50" fill="#172333">runner: runFinalBot</text>
+<text xml:space="preserve" text-anchor="middle" x="744" y="-758.73" font-family="Arial" font-size="10.50" fill="#172333">two FinalRunResults</text>
+<text xml:space="preserve" text-anchor="middle" x="744" y="-746.73" font-family="Arial" font-size="10.50" fill="#172333">actions, payoffs, calls</text>
 </g>
 <!-- render_result -->
 <g id="node5" class="node">
 <title>render_result</title>
 <path fill="#fff5d9" stroke="#9b7a2f" stroke-width="1.1" d="M1006.24,-787.18C1006.24,-787.18 899.76,-787.18 899.76,-787.18 893.76,-787.18 887.76,-781.18 887.76,-775.18 887.76,-775.18 887.76,-750.22 887.76,-750.22 887.76,-744.22 893.76,-738.22 899.76,-738.22 899.76,-738.22 1006.24,-738.22 1006.24,-738.22 1012.24,-738.22 1018.24,-744.22 1018.24,-750.22 1018.24,-750.22 1018.24,-775.18 1018.24,-775.18 1018.24,-781.18 1012.24,-787.18 1006.24,-787.18"/>
-<text xml:space="preserve" text-anchor="middle" x="953" y="-770.73" font-family="Arial" font-size="10.50" fill="#172333">renderResult</text>
-<text xml:space="preserve" text-anchor="middle" x="953" y="-758.73" font-family="Arial" font-size="10.50" fill="#172333">OSGT_MATCH_V2 text</text>
-<text xml:space="preserve" text-anchor="middle" x="953" y="-746.73" font-family="Arial" font-size="10.50" fill="#172333">(five fields)</text>
+<text xml:space="preserve" text-anchor="middle" x="953" y="-770.73" font-family="Arial" font-size="10.50" fill="#172333">resultLine/limitLine</text>
+<text xml:space="preserve" text-anchor="middle" x="953" y="-758.73" font-family="Arial" font-size="10.50" fill="#172333">OSGT_MATCH_V3 text</text>
+<text xml:space="preserve" text-anchor="middle" x="953" y="-746.73" font-family="Arial" font-size="10.50" fill="#172333">(ok or limit line)</text>
 </g>
 <!-- process_result -->
 <g id="node6" class="node">
@@ -280,8 +280,8 @@
 <title>parse_child</title>
 <path fill="#fff5d9" stroke="#9b7a2f" stroke-width="1.1" d="M790.61,-693.72C790.61,-693.72 665.39,-693.72 665.39,-693.72 659.39,-693.72 653.39,-687.72 653.39,-681.72 653.39,-681.72 653.39,-656.76 653.39,-656.76 653.39,-650.76 659.39,-644.76 665.39,-644.76 665.39,-644.76 790.61,-644.76 790.61,-644.76 796.61,-644.76 802.61,-650.76 802.61,-656.76 802.61,-656.76 802.61,-681.72 802.61,-681.72 802.61,-687.72 796.61,-693.72 790.61,-693.72"/>
 <text xml:space="preserve" text-anchor="middle" x="728" y="-677.27" font-family="Arial" font-size="10.50" fill="#172333">parseChildResult</text>
-<text xml:space="preserve" text-anchor="middle" x="728" y="-665.27" font-family="Arial" font-size="10.50" fill="#172333">produces ChildMatchResult</text>
-<text xml:space="preserve" text-anchor="middle" x="728" y="-653.27" font-family="Arial" font-size="10.50" fill="#172333">A/B actions/payoffs</text>
+<text xml:space="preserve" text-anchor="middle" x="728" y="-665.27" font-family="Arial" font-size="10.50" fill="#172333">produces ChildOutcome</text>
+<text xml:space="preserve" text-anchor="middle" x="728" y="-653.27" font-family="Arial" font-size="10.50" fill="#172333">result or limited run</text>
 </g>
 <!-- normalize -->
 <g id="node8" class="node">

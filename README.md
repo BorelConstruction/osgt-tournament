@@ -119,7 +119,7 @@ cabal run osgt -- baselines path/to/strategy.hs
 
 The command always writes exactly one JSON object to standard output. There is
 no output-mode flag and no model-selectable baseline, repetition, seed, depth,
-or timeout setting. Researchers can add `--include-matches` to include the
+simulate-call limit, or timeout setting. Researchers can add `--include-matches` to include the
 individual completed-match records as well as the default aggregates once the
 command reaches match execution:
 
@@ -127,7 +127,7 @@ command reaches match execution:
 cabal run osgt -- baselines path/to/strategy.hs --include-matches
 ```
 
-Development suite `development-v5` always runs all eight public baselines:
+Development suite `development-v6` always runs all eight public baselines:
 
 - `cooperate` always returns `C`.
 - `defect` always returns `D`.
@@ -165,7 +165,8 @@ bot   = 202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
 
 Consequently, an unchanged submission receives the same development samples on
 every call. These seeds and match IDs must not be reused for held-out evaluation
-or the final tournament.
+or the final tournament. The suite also fixes a limit on simulate calls per
+final bot run; reports do not state its value.
 
 A successful response has `status: "ok"`, the baseline-set version, fixed
 settings, one aggregate per baseline, and diagnostics. Joint-action keys always
@@ -174,7 +175,7 @@ put the submission first:
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v5",
+  "baseline_set": "development-v6",
   "settings": {
     "repetitions_per_baseline": 10,
     "simulation_depth_stop_probability": "1/5"
@@ -196,13 +197,17 @@ put the submission first:
 The example shows the shape of one result item; a successful real response has
 all eight. With `--include-matches`, the top-level `matches` array records the
 `baseline`, `repetition`, `match_id`, `submission_action`,
-`baseline_action`, `submission_payoff`, and `baseline_payoff` for every
-completed match. Failures before match execution
-omit this field even when the option was supplied.
+`baseline_action`, `submission_payoff`, `baseline_payoff`,
+`submission_simulate_calls`, and `baseline_simulate_calls` for every completed
+match. Failures before match execution omit this field even when the option
+was supplied.
 
 The fixed compilation timeout is 30 seconds and the fixed timeout for each
 match child process is 5 seconds. Status is one of `ok`, `compile_error`,
-`link_error`, `runtime_error`, `timeout`, or `error`. Evaluation stops at the
+`link_error`, `runtime_error`, `simulation_limit`, `timeout`, or `error`.
+`simulation_limit` means a final bot run started more simulate calls than the
+limit allows; the diagnostic says whether it was the submission's run or the
+baseline's run while playing the submission. Evaluation stops at the
 first failure and returns its phase and, when applicable, baseline, repetition,
 and match ID. Completed aggregates and requested match records are
 retained; the runner never invents an action or payoff for a failed match.
@@ -239,6 +244,7 @@ matches or scores. Every field is required:
 {
   "repetitions_per_pair": 10,
   "simulation_depth_stop_probability": "1/5",
+  "simulate_call_limit": 1000000,
   "include_self_play": true,
   "run_timeout_seconds": 5,
   "strategies": [
@@ -252,8 +258,10 @@ Relative strategy paths are resolved against the configuration file's
 directory. Strategy IDs must be unique and use 1 to 128 letters, digits, `.`,
 `_`, or `-`. The stop probability must be an exact fraction `"n/d"`. Using the
 development suite's value, `1/5`, makes development feedback reflect
-tournament conditions. Unknown fields are rejected, so a misspelled setting
-cannot be ignored.
+tournament conditions. `simulate_call_limit` is the most simulate calls one
+final bot run may make, counting calls at every nesting level and calls that
+stop; it must be at least 1. Unknown fields are rejected, so a misspelled
+setting cannot be ignored.
 
 Only the listed strategies play; the development baselines do not take part.
 Each pair of different strategies plays `repetitions_per_pair` matches. With
@@ -289,9 +297,13 @@ start-up (about 10 ms). The parent derives each run's stop seed and bot seed
 from the master seeds and sends each child only the values for its own run,
 on standard input, so no child process holds a master seed.
 
-A run that throws an exception, exceeds its limit, or ends abnormally is
-recorded as `error`, `timeout`, or `crashed`, and scored as if the bot had
-played `D`. With these payoffs no bot gains by failing, because a failure
+A run that throws an exception, starts more simulate calls than
+`simulate_call_limit` allows, exceeds its time limit, or ends abnormally is
+recorded as `error`, `simulation_limit`, `timeout`, or `crashed`, and scored as
+if the bot had played `D`. The call count includes calls made by the bots a
+run simulates, so a bot whose simulations multiply also ends the runs of bots
+that simulate it. A runaway run reaches the call limit long before a
+reasonable time limit: in the container, 100,000 calls take about 0.1 seconds. With these payoffs no bot gains by failing, because a failure
 scores exactly like `D`. No bot gains by making its opponent's run fail either,
 because an opponent's `D` never pays more than its `C`. `simulate` does not
 catch exceptions, so an exception raised by a simulated bot fails the run that
@@ -302,10 +314,13 @@ Each line of `matches.jsonl` contains `match_id`, `repetition`,
 `strategy_a_id`, and `strategy_b_id`, and for each position `x` in `a` and
 `b`:
 
-- `status_x`: `ok`, `error`, `timeout`, or `crashed`;
+- `status_x`: `ok`, `error`, `simulation_limit`, `timeout`, or `crashed`;
 - `action_x`: the returned action, or null when the run failed;
 - `scored_action_x`: the action used for payoffs;
 - `payoff_x`;
+- `simulate_calls_x`: the run's simulate calls at every nesting level,
+  including calls that stopped; the limit plus one for `simulation_limit`;
+  null when the run errored, timed out, or crashed;
 - `runtime_ms_x`: the child process's wall-clock time;
 - `failure_detail_x`: the exception text or exit information, or null.
 
@@ -359,8 +374,10 @@ For example, `uniform 2` can replace a separate coin operation.
 of every other call, it returns `Nothing` without running `target`. A chain of
 nested simulations therefore ends at a random depth. Because each call decides
 separately, a bot that simulates several times per call branches, and if the
-simulated bots do the same, the number of simulations can grow without bound
-until the run fails. Simulations started during one final bot run use the same
+simulated bots do the same, the number of simulations can grow without bound.
+Each final bot run may start only a limited number of simulate calls, counting
+calls at every nesting level and calls that stop; a run that goes over the
+limit fails. Simulations started during one final bot run use the same
 sequence of random values as their caller, so a simulation can change a later
 `uniform` result.
 

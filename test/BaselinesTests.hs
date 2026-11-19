@@ -116,7 +116,7 @@ testCoinTossBot = do
       let (outcome, expectedFinalGenerator) =
             sampleBotUniform 2 initialGenerator
           expectedAction = if outcome == 0 then C else D
-      result <- runBot (StopDecisions []) initialGenerator coinTossBot cooperateBot
+      result <- runBot callLimit (StopDecisions []) initialGenerator coinTossBot cooperateBot
       assertEqual (label ++ " CoinTossBot action") expectedAction (botRunAction result)
       assertEqual
         (label ++ " CoinTossBot consumes one uniform draw")
@@ -198,6 +198,7 @@ testBudgetBurnerBot = do
   forM_ [0 .. 5] $ \count -> do
     result <-
       runBot
+        callLimit
         (StopDecisions (replicate count False ++ [True]))
         zeroGenerator
         budgetBurnerBot
@@ -252,6 +253,8 @@ testOutcomesThatDoNotDependOnStops =
 -- 'referenceAction'. The chosen action, the number of stop decisions taken,
 -- and the generator position after the run must all match, so the bots also
 -- make the documented simulate calls and random draws in the documented order.
+-- Each call takes exactly one decision, so the run's simulate-call count must
+-- equal the decisions taken.
 testHeadToHeadAgainstReference :: IO ()
 testHeadToHeadAgainstReference =
   forM_ baselines $ \self ->
@@ -273,12 +276,16 @@ testHeadToHeadAgainstReference =
                   ++ " and fixture "
                   ++ show index
           result <-
-            runBot (StopDecisions stops) generator (baselineBot self) (baselineBot opponent)
+            runBot callLimit (StopDecisions stops) generator (baselineBot self) (baselineBot opponent)
           assertEqual (label ++ " action") expectedAction (botRunAction result)
           assertEqual
             (label ++ " stop decisions taken")
             (length stops - length expectedStops)
             (length stops - length (remainingStops result))
+          assertEqual
+            (label ++ " simulate calls")
+            (length stops - length expectedStops)
+            (botRunSimulateCalls result)
           assertEqual
             (label ++ " random draws")
             (nextWord expectedGenerator)
@@ -380,8 +387,12 @@ botFor name =
 
 runWithStops :: [Bool] -> BotGenerator -> Bot -> Bot -> IO Action
 runWithStops stops generator target opponent = do
-  result <- runBot (StopDecisions stops) generator target opponent
+  result <- runBot callLimit (StopDecisions stops) generator target opponent
   pure (botRunAction result)
+
+-- | Above any call count the baseline tests produce.
+callLimit :: Int
+callLimit = 1000000
 
 remainingStops :: BotRunResult -> [Bool]
 remainingStops result =

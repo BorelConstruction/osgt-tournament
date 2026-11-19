@@ -6,6 +6,7 @@ module DevelopmentSuite
   , developmentMatches
   , developmentRepetitionsPerBaseline
   , developmentSeeds
+  , developmentSimulateCallLimit
   , developmentSimulationDepthStopProbability
   ) where
 
@@ -28,16 +29,26 @@ data DevelopmentMatch = DevelopmentMatch
 
 -- | Names the suite's fixed schedule, seeds, and settings. Version 5 replaced
 -- the single depth sampled for each match with a stop decision at every
--- simulate call (randomness format v2). The schedule, seeds, and stop
--- probability are unchanged, but the results differ from version 4.
+-- simulate call (randomness format v2). Version 6 adds the limit on simulate
+-- calls per run; schedule, seeds, and draws are unchanged, so only runs that
+-- reach the limit end differently.
 developmentBaselineSetVersion :: String
-developmentBaselineSetVersion = "development-v5"
+developmentBaselineSetVersion = "development-v6"
 
 developmentRepetitionsPerBaseline :: Int
 developmentRepetitionsPerBaseline = 10
 
 developmentSimulationDepthStopProbability :: Rational
 developmentSimulationDepthStopProbability = 1 % 5
+
+-- | The most simulate calls one final bot run may make. It is far above what
+-- a strategy that does not multiply its simulations needs: a chain of
+-- simulations makes four calls on average at stop probability 1/5. A run
+-- whose simulations multiply reaches it quickly, so the limit rather than the
+-- match's wall-clock timeout ends such runs. Model-facing output does not
+-- report the value.
+developmentSimulateCallLimit :: Int
+developmentSimulateCallLimit = 100000
 
 -- These public development seeds make every baseline call repeat the same
 -- samples. They must never be reused for held-out or tournament matches.

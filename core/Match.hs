@@ -15,6 +15,8 @@ module Match
   , StopSeed
   , FinalRunSetup (..)
   , finalRunSetup
+  , FinalRunResult (..)
+  , SimulateCallLimitExceeded (..)
   , runFinalBot
   ) where
 
@@ -29,7 +31,8 @@ import Control.Monad (unless)
 import Data.List (unfoldr)
 import Game (Action, payoff)
 import Simulation
-  ( BotRunResult (botRunAction)
+  ( BotRunResult (botRunAction, botRunSimulateCalls)
+  , SimulateCallLimitExceeded (..)
   , StopDecisions (StopDecisions)
   , runBot
   )
@@ -59,23 +62,31 @@ data MatchConfig = MatchConfig
   , -- | The exact probability that any one simulate call stops and returns
     -- 'Nothing'. It must be greater than zero and at most one.
     matchSimulationDepthStopProbability :: !Rational
+  , -- | The most simulate calls that each final bot run of the match may
+    -- make, counting calls at every nesting level and calls that stop. It
+    -- must be at least one.
+    matchSimulateCallLimit :: !Int
   }
   deriving (Eq, Show)
 
--- | The actual actions and payoffs from a completed match. Simulated actions
--- observed while choosing these actions do not appear here and do not affect
--- the payoff directly.
+-- | The actual actions and payoffs from a completed match, and how many
+-- simulate calls each final bot run made. Simulated actions observed while
+-- choosing these actions do not appear here and do not affect the payoff
+-- directly.
 data MatchResult = MatchResult
   { matchActionA :: !Action
   , matchActionB :: !Action
   , matchPayoffA :: !Int
   , matchPayoffB :: !Int
+  , matchSimulateCallsA :: !Int
+  , matchSimulateCallsB :: !Int
   }
   deriving (Eq, Show)
 
 -- | Derive each position's run setup from the match ID and the tournament
 -- seeds, run both bots, then calculate their payoffs. If any code throws an
--- exception, 'runMatch' lets the caller receive it.
+-- exception, including 'SimulateCallLimitExceeded', 'runMatch' lets the
+-- caller receive it.
 runMatch
   :: TournamentSeeds
   -> MatchConfig
@@ -83,27 +94,31 @@ runMatch
   -> Bot
   -> IO MatchResult
 runMatch tournamentSeeds config botA botB = do
-  actionA <-
+  resultA <-
     runFinalBot (finalRunSetup tournamentSeeds config BotA) botA botB
-  actionB <-
+  resultB <-
     runFinalBot (finalRunSetup tournamentSeeds config BotB) botB botA
-  let (payoffA, payoffB) = payoff actionA actionB
+  let (payoffA, payoffB) =
+        payoff (finalRunAction resultA) (finalRunAction resultB)
   evaluatedPayoffA <- evaluate payoffA
   evaluatedPayoffB <- evaluate payoffB
   pure
     MatchResult
-      { matchActionA = actionA
-      , matchActionB = actionB
+      { matchActionA = finalRunAction resultA
+      , matchActionB = finalRunAction resultB
       , matchPayoffA = evaluatedPayoffA
       , matchPayoffB = evaluatedPayoffB
+      , matchSimulateCallsA = finalRunSimulateCalls resultA
+      , matchSimulateCallsB = finalRunSimulateCalls resultB
       }
 
 -- | Everything one final bot run needs besides its two bots: the probability
--- that each of its simulate calls stops, and the secret seeds of its two
--- random streams. The tournament parent derives it and sends it to the child
--- process that performs the run.
+-- that each of its simulate calls stops, the most simulate calls it may make,
+-- and the secret seeds of its two random streams. The tournament parent
+-- derives it and sends it to the child process that performs the run.
 data FinalRunSetup = FinalRunSetup
   { setupStopProbability :: !Rational
+  , setupSimulateCallLimit :: !Int
   , setupStopSeed :: !StopSeed
   , setupBotSeed :: !BotSeed
   }
@@ -115,6 +130,7 @@ finalRunSetup :: TournamentSeeds -> MatchConfig -> BotPosition -> FinalRunSetup
 finalRunSetup tournamentSeeds config position =
   FinalRunSetup
     { setupStopProbability = matchSimulationDepthStopProbability config
+    , setupSimulateCallLimit = matchSimulateCallLimit config
     , setupStopSeed =
         deriveStopSeed
           (tournamentDepthMasterSeed tournamentSeeds)
@@ -127,29 +143,46 @@ finalRunSetup tournamentSeeds config position =
           position
     }
 
+-- | What one final bot run produced: its action and its number of simulate
+-- calls at every nesting level, including calls that stopped.
+data FinalRunResult = FinalRunResult
+  { finalRunAction :: !Action
+  , finalRunSimulateCalls :: !Int
+  }
+  deriving (Eq, Show)
+
 -- | Perform one of a match's two final bot runs: the acting bot chooses its
 -- scored action against its opponent. 'runMatch' performs both runs in one
 -- process; the tournament performs each in its own child process, and both
 -- paths call this function, so they produce the same actions. If bot code
--- throws an exception, the caller receives it.
-runFinalBot :: FinalRunSetup -> Bot -> Bot -> IO Action
+-- throws an exception, the caller receives it, and a run that goes over its
+-- simulate-call limit throws 'SimulateCallLimitExceeded'.
+runFinalBot :: FinalRunSetup -> Bot -> Bot -> IO FinalRunResult
 runFinalBot setup actingBot opponentBot = do
   let probability = setupStopProbability setup
+      callLimit = setupSimulateCallLimit setup
   -- A zero probability would let a chain of simulations run forever.
   unless (probability > 0 && probability <= 1) $
     ioError
       ( userError
           "simulation stop probability must be greater than zero and at most one"
       )
+  unless (callLimit >= 1) $
+    ioError (userError "the simulate-call limit must be at least one")
   result <-
     runBot
+      callLimit
       ( StopDecisions
           (stopDecisionsFrom probability (seedStopGenerator (setupStopSeed setup)))
       )
       (seedBotGenerator (setupBotSeed setup))
       actingBot
       opponentBot
-  pure (botRunAction result)
+  pure
+    FinalRunResult
+      { finalRunAction = botRunAction result
+      , finalRunSimulateCalls = botRunSimulateCalls result
+      }
 
 -- | The infinite list of a run's stop decisions. Each decision is drawn only
 -- when a simulate call takes it.

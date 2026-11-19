@@ -60,6 +60,11 @@ data RunFailure
     -- not catch exceptions. The text comes from the child process, which
     -- shortens it to one line.
     RunRaisedException String
+  | -- | The run started more simulate calls than the tournament's limit
+    -- allows and was ended. The count includes calls made by bots that the
+    -- acting bot was simulating, so a bot whose simulations multiply also
+    -- ends the runs of bots that simulate it.
+    RunExceededSimulateCalls
   | -- | The run exceeded the tournament's wall-clock limit and was killed.
     RunTimedOut
   | -- | The child process ended without reporting a result, for example
@@ -109,6 +114,7 @@ data StrategySummary = StrategySummary
   , summaryCooperatedRuns :: !Int
   , summaryDefectedRuns :: !Int
   , summaryErrorRuns :: !Int
+  , summarySimulationLimitRuns :: !Int
   , summaryTimeoutRuns :: !Int
   , summaryCrashedRuns :: !Int
   }
@@ -130,6 +136,7 @@ emptySummary =
     , summaryCooperatedRuns = 0
     , summaryDefectedRuns = 0
     , summaryErrorRuns = 0
+    , summarySimulationLimitRuns = 0
     , summaryTimeoutRuns = 0
     , summaryCrashedRuns = 0
     }
@@ -172,6 +179,8 @@ addRun outcome summary =
           summary {summaryDefectedRuns = summaryDefectedRuns summary + 1}
         RunFailed (RunRaisedException _) ->
           summary {summaryErrorRuns = summaryErrorRuns summary + 1}
+        RunFailed RunExceededSimulateCalls ->
+          summary {summarySimulationLimitRuns = summarySimulationLimitRuns summary + 1}
         RunFailed RunTimedOut ->
           summary {summaryTimeoutRuns = summaryTimeoutRuns summary + 1}
         RunFailed (RunCrashed _ _) ->

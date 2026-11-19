@@ -81,6 +81,8 @@ data MatchRow = MatchRow
   , rowScoredB :: Text
   , rowPayoffA :: Int
   , rowPayoffB :: Int
+  , rowSimulateCallsA :: Maybe Int
+  , rowSimulateCallsB :: Maybe Int
   , rowDetailA :: Maybe Text
   , rowDetailB :: Maybe Text
   , rowRuntimeA :: Integer
@@ -113,6 +115,8 @@ runAllTests = do
     testRoundRobin context
   runNamed "times out a non-terminating run without stopping the match" $
     testTimeout context
+  runNamed "ends a run over the simulate-call limit and scores it as defection" $
+    testSimulationLimit context
   runNamed "stops before any match when a strategy does not compile" $
     testCompileFailure context
   runNamed "rejects invalid inputs before compiling" $
@@ -195,30 +199,40 @@ testRoundRobin context =
       (map withoutRuntime rows)
       (map withoutRuntime repeatedRows)
 
--- | Each row's scored actions and payoffs follow from its run statuses.
+-- | Each row's scored actions and payoffs follow from its run statuses, and a
+-- simulate-call count is present exactly for runs whose child reported one.
 checkRowConsistency :: MatchRow -> IO ()
 checkRowConsistency row = do
-  checkRun "A" (rowStatusA row) (rowActionA row) (rowScoredA row) (rowDetailA row)
-  checkRun "B" (rowStatusB row) (rowActionB row) (rowScoredB row) (rowDetailB row)
+  checkRun "A" (rowStatusA row) (rowActionA row) (rowScoredA row) (rowSimulateCallsA row) (rowDetailA row)
+  checkRun "B" (rowStatusB row) (rowActionB row) (rowScoredB row) (rowSimulateCallsB row) (rowDetailB row)
   assertEqual
     ("payoffs of match " ++ show (rowMatchId row))
     (prisonersDilemma (rowScoredA row) (rowScoredB row))
     (rowPayoffA row, rowPayoffB row)
   where
-    checkRun position status action scored detail =
+    checkRun position status action scored calls detail =
       case status of
         "ok" -> do
           assertEqual (label position "scored action") action (Just scored)
           assertEqual (label position "failure detail") Nothing detail
+          assertTrue
+            (label position "reports its simulate calls")
+            (maybe False (<= simulateCallLimit) calls)
         "error" -> do
           assertEqual (label position "action") Nothing action
           assertEqual (label position "scored action") "defect" scored
+          assertEqual (label position "simulate calls") Nothing calls
           case detail of
             Just message ->
               assertTrue
                 (label position "message is one line")
                 (not (Text.any (`elem` ['\n', '\r']) message))
             Nothing -> failTest (label position "error without detail")
+        "simulation_limit" -> do
+          assertEqual (label position "action") Nothing action
+          assertEqual (label position "scored action") "defect" scored
+          assertEqual (label position "simulate calls") (Just (simulateCallLimit + 1)) calls
+          assertEqual (label position "failure detail") Nothing detail
         other -> failTest (label position ("unexpected status " ++ Text.unpack other))
     label position text =
       "match " ++ show (rowMatchId row) ++ " run " ++ position ++ " " ++ text
@@ -230,15 +244,15 @@ checkRowConsistency row = do
 -- sends each child its own run's stop seed.
 checkFixtureBehavior :: MatchRow -> IO ()
 checkFixtureBehavior row = do
-  checkSide BotA (rowStrategyA row) (rowStrategyB row) (rowStatusA row) (rowActionA row) (rowDetailA row)
-  checkSide BotB (rowStrategyB row) (rowStrategyA row) (rowStatusB row) (rowActionB row) (rowDetailB row)
+  checkSide BotA (rowStrategyA row) (rowStrategyB row) (rowStatusA row) (rowActionA row) (rowSimulateCallsA row) (rowDetailA row)
+  checkSide BotB (rowStrategyB row) (rowStrategyA row) (rowStatusB row) (rowActionB row) (rowSimulateCallsB row) (rowDetailB row)
   where
     label strategy = "match " ++ show (rowMatchId row) ++ " " ++ Text.unpack strategy
     expectRun strategy expected actual = assertEqual (label strategy) expected actual
-    checkSide position strategy opponent status action detail =
+    checkSide position strategy opponent status action calls detail =
       case strategy of
-        "cooperate" -> expectRun strategy ("ok", Just "cooperate") (status, action)
-        "defect" -> expectRun strategy ("ok", Just "defect") (status, action)
+        "cooperate" -> expectRun strategy ("ok", Just "cooperate", Just 0) (status, action, calls)
+        "defect" -> expectRun strategy ("ok", Just "defect", Just 0) (status, action, calls)
         "raise-error" -> do
           expectRun strategy ("error", Nothing) (status, action)
           assertTrue
@@ -246,9 +260,10 @@ checkFixtureBehavior row = do
             (maybe False ("deliberate failure second line" `Text.isInfixOf`) detail)
         "fair"
           | firstCallStops (rowMatchId row) position ->
-              expectRun strategy ("ok", Just "cooperate") (status, action)
+              expectRun strategy ("ok", Just "cooperate", Just 1) (status, action, calls)
           | opponent == "raise-error" -> expectRun strategy ("error", Nothing) (status, action)
-          | opponent == "defect" -> expectRun strategy ("ok", Just "defect") (status, action)
+          | opponent == "defect" ->
+              expectRun strategy ("ok", Just "defect", Just 1) (status, action, calls)
           | otherwise -> expectRun strategy ("ok", Just "cooperate") (status, action)
         _ -> failTest ("unexpected strategy " ++ Text.unpack strategy)
 
@@ -287,6 +302,48 @@ testTimeout context =
         assertEqual "the other run still played" ("ok", Just "cooperate") (rowStatusB row, rowActionB row)
         assertEqual "timeout payoffs" (3, 0) (rowPayoffA row, rowPayoffB row)
       _ -> failTest ("expected one match, got " ++ show (length rows))
+
+-- | The fixture calls simulate forever. Its run ends at the limit, well
+-- before the five-second wall-clock limit, and scores like defection; the
+-- other run still plays.
+testSimulationLimit :: TestContext -> IO ()
+testSimulationLimit context =
+  withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
+    configPath <-
+      writeConfig
+        directory
+        "config.json"
+        1
+        False
+        5
+        [("loop", "simulation-limit.hs"), ("cooperate", "cooperate.hs")]
+    seedsPath <- writeSeeds directory
+    let outputDirectory = directory </> "output"
+    result <- runTournament context configPath seedsPath outputDirectory
+    assertEqual "simulate-call limit tournament exit code" ExitSuccess (commandExitCode result)
+    rows <- readMatchRows outputDirectory
+    case rows of
+      [row] -> do
+        checkRowConsistency row
+        assertEqual
+          "the run that kept simulating"
+          ("simulation_limit", Nothing, "defect", Just (simulateCallLimit + 1))
+          (rowStatusA row, rowActionA row, rowScoredA row, rowSimulateCallsA row)
+        assertTrue "the limit ended the run before the clock" (rowRuntimeA row < 5000)
+        assertEqual
+          "the other run still played"
+          ("ok", Just "cooperate", Just 0)
+          (rowStatusB row, rowActionB row, rowSimulateCallsB row)
+        assertEqual "simulate-call limit payoffs" (3, 0) (rowPayoffA row, rowPayoffB row)
+      _ -> failTest ("expected one match, got " ++ show (length rows))
+    report <- requireObject "report" (commandReport result)
+    results <- requireArrayField "results" report
+    case results of
+      loopResult : _ -> do
+        loopObject <- requireObject "loop result" loopResult
+        outcomes <- requireField "runs_by_outcome" loopObject >>= requireObject "runs by outcome"
+        assertField "runs over the limit" "simulation_limit" (toNumber 1) outcomes
+      [] -> failTest "the summary has no strategy results"
 
 testCompileFailure :: TestContext -> IO ()
 testCompileFailure context =
@@ -337,6 +394,11 @@ testInvalidInputs context =
     expectFailure "decimal stop probability" "configuration" =<<
       runTournament context decimalProbability seedsPath (directory </> "out-decimal")
 
+    zeroLimit <-
+      writeRawConfig directory "zero-limit.json" (configWithCallLimit 0)
+    expectFailure "zero simulate-call limit" "configuration" =<<
+      runTournament context zeroLimit seedsPath (directory </> "out-zero-limit")
+
     let malformedSeeds = directory </> "malformed-seeds.txt"
         secretLookingText = "depth=" ++ take 63 depthSeedHex
     writeFile malformedSeeds (secretLookingText ++ "\nbot=" ++ botSeedHex ++ "\n")
@@ -355,6 +417,8 @@ testInvalidInputs context =
       baseConfig [("repetitions_per_pair", toNumber 1), (key, value)]
     configWithProbability text =
       baseConfig [("repetitions_per_pair", toNumber 1), ("simulation_depth_stop_probability", String text)]
+    configWithCallLimit limit =
+      baseConfig [("repetitions_per_pair", toNumber 1), ("simulate_call_limit", toNumber limit)]
     -- A configuration that is valid except for the overridden fields. Its
     -- strategy file is never read, because checking stops earlier.
     baseConfig overrides =
@@ -370,6 +434,9 @@ testInvalidInputs context =
                ]
             ++ [ "simulation_depth_stop_probability" .= ("1/3" :: Text)
                | "simulation_depth_stop_probability" `notElem` map fst overrides
+               ]
+            ++ [ "simulate_call_limit" .= simulateCallLimit
+               | "simulate_call_limit" `notElem` map fst overrides
                ]
             ++ [ "strategies"
                   .= [object ["id" .= ("only" :: Text), "path" .= ("unused.hs" :: Text)]]
@@ -432,6 +499,7 @@ writeConfig directory name repetitions selfPlay timeoutSeconds strategies = do
     ( object
         [ "repetitions_per_pair" .= repetitions
         , "simulation_depth_stop_probability" .= stopProbabilityText
+        , "simulate_call_limit" .= simulateCallLimit
         , "include_self_play" .= selfPlay
         , "run_timeout_seconds" .= timeoutSeconds
         , "strategies" .= entries
@@ -457,6 +525,11 @@ writeSeeds directory = do
 stopProbabilityText :: Text
 stopProbabilityText = "2/5"
 
+-- | The simulate-call limit that 'writeConfig' writes. The fixtures that end
+-- normally make far fewer calls.
+simulateCallLimit :: Int
+simulateCallLimit = 1000
+
 stopProbability :: Rational
 stopProbability = 2 % 5
 
@@ -472,6 +545,7 @@ firstCallStops identifier position =
         MatchConfig
           { matchId = MatchId (fromIntegral identifier)
           , matchSimulationDepthStopProbability = stopProbability
+          , matchSimulateCallLimit = simulateCallLimit
           }
         position
     testSeeds =
@@ -508,6 +582,8 @@ parseMatchRow =
       <*> fields .: "scored_action_b"
       <*> fields .: "payoff_a"
       <*> fields .: "payoff_b"
+      <*> fields .: "simulate_calls_a"
+      <*> fields .: "simulate_calls_b"
       <*> fields .: "failure_detail_a"
       <*> fields .: "failure_detail_b"
       <*> fields .: "runtime_ms_a"

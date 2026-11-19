@@ -75,6 +75,8 @@ runAllTests = do
     testCompileFailure context
   runNamed "stops after the first runtime failure" $
     testRuntimeFailure context
+  runNamed "stops at the first run over the simulate-call limit" $
+    testSimulationLimit context
   runNamed "times out the first non-terminating match" $
     testMatchTimeout context
   forM_ forbiddenOptions $ \arguments ->
@@ -123,7 +125,7 @@ expectedAlwaysDefectReport :: Value
 expectedAlwaysDefectReport =
   object
     [ "status" .= ("ok" :: String)
-    , "baseline_set" .= ("development-v5" :: String)
+    , "baseline_set" .= ("development-v6" :: String)
     , "settings" .= expectedSettings
     , "results"
         -- The always-defect submission never simulates. Against it,
@@ -247,6 +249,41 @@ testRuntimeFailure context = do
     "completed match IDs before runtime failure"
     (map toJSON [1 .. 14 :: Int])
     completedMatchIds
+  forM_ matchObjects $ \record -> do
+    assertField
+      "the fixture's run makes one simulate call"
+      "submission_simulate_calls"
+      (toJSON (1 :: Int))
+      record
+    assertField
+      "cooperate and defect make no simulate calls"
+      "baseline_simulate_calls"
+      (toJSON (0 :: Int))
+      record
+
+-- The fixture calls simulate forever, so the submission's run in the first
+-- match reaches the limit, and no match completes. The report names the run
+-- but not the limit.
+testSimulationLimit :: TestContext -> IO ()
+testSimulationLimit context = do
+  source <- fixturePath "simulation-limit.hs"
+  result <- runBaselines context Nothing source ["--include-matches"]
+  report <- assertFailureReport "simulation_limit" (ExitFailure 2) "match" result
+  failure <- requireObjectField "failure" report
+  assertFields
+    "simulate-call limit context"
+    [ ("baseline", String "cooperate")
+    , ("repetition", toJSON (1 :: Int))
+    , ("match_id", toJSON (1 :: Int))
+    ]
+    failure
+  assertField
+    "the diagnostic names the run that went over the limit"
+    "diagnostics"
+    (toJSON ["the submission's run started more simulate calls than the limit allows" :: Text])
+    report
+  assertEmptyResults report
+  assertField "no match completed" "matches" (toJSON ([] :: [Value])) report
 
 testMatchTimeout :: TestContext -> IO ()
 testMatchTimeout context = do
@@ -282,7 +319,7 @@ assertFailureReport expectedStatus expectedExitCode expectedPhase result = do
   assertEqual "failure exit code" expectedExitCode (commandExitCode result)
   report <- requireObject "baseline report" (commandValue result)
   assertField "failure status" "status" (String expectedStatus) report
-  assertField "baseline set" "baseline_set" (String "development-v5") report
+  assertField "baseline set" "baseline_set" (String "development-v6") report
   assertField "fixed settings" "settings" expectedSettings report
   diagnostics <- requireArrayField "diagnostics" report
   assertTrue "failed baseline evaluation returned no diagnostics" (not (null diagnostics))

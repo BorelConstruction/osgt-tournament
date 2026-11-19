@@ -13,12 +13,18 @@ import Control.Exception
   , SomeException
   , displayException
   , evaluate
+  , fromException
   , try
   )
 import Data.Char (isControl)
 import Data.Ratio (denominator, numerator, (%))
 import Game (Action (C, D))
-import Match (FinalRunSetup (..), runFinalBot)
+import Match
+  ( FinalRunResult (..)
+  , FinalRunSetup (..)
+  , SimulateCallLimitExceeded (..)
+  , runFinalBot
+  )
 import Strategy (Bot)
 import System.IO (hFlush, hSetEncoding, stdout, utf8)
 import Text.Read (readMaybe)
@@ -38,19 +44,23 @@ data RunRequest = RunRequest
 -- | Read one request line from standard input and print exactly one response
 -- line to standard output.
 --
--- Request: @OSGT_RUN_REQUEST_V2 ACTING OPPONENT STOP-NUMERATOR
--- STOP-DENOMINATOR STOP-SEED BOT-SEED@ on one line, as 'renderRunRequest'
--- writes it. ACTING and OPPONENT are zero-based positions in the participant
--- list. STOP-NUMERATOR and STOP-DENOMINATOR give the probability that each
--- simulate call stops. STOP-SEED and BOT-SEED are the acting position's
--- derived seeds, as 64 hexadecimal characters each. The parent derives both
--- seeds from the secret master seeds, so this process never holds a master
--- seed. Using standard input keeps the seeds out of the process's argument
--- list (which can be read by other programs).
+-- Request: @OSGT_RUN_REQUEST_V3 ACTING OPPONENT STOP-NUMERATOR
+-- STOP-DENOMINATOR CALL-LIMIT STOP-SEED BOT-SEED@ on one line, as
+-- 'renderRunRequest' writes it. ACTING and OPPONENT are zero-based positions
+-- in the participant list. STOP-NUMERATOR and STOP-DENOMINATOR give the
+-- probability that each simulate call stops, and CALL-LIMIT is the most
+-- simulate calls the run may make. STOP-SEED and BOT-SEED are the acting
+-- position's derived seeds, as 64 hexadecimal characters each. The parent
+-- derives both seeds from the secret master seeds, so this process never
+-- holds a master seed. Using standard input keeps the seeds out of the
+-- process's argument list (which can be read by other programs).
 --
--- Response: @OSGT_RUN_V1 ok C@ or @OSGT_RUN_V1 ok D@ for a returned action;
--- @OSGT_RUN_V1 error MESSAGE@ when bot code threw an exception; and
--- @OSGT_RUN_V1 bad_request MESSAGE@ when the request itself was invalid, which
+-- Response: @OSGT_RUN_V2 ok C CALLS@ or @OSGT_RUN_V2 ok D CALLS@ for a
+-- returned action, where CALLS is the run's number of simulate calls;
+-- @OSGT_RUN_V2 simulation_limit CALLS@ when the run went over its
+-- simulate-call limit, where CALLS includes the call that ended it;
+-- @OSGT_RUN_V2 error MESSAGE@ when bot code threw an exception; and
+-- @OSGT_RUN_V2 bad_request MESSAGE@ when the request itself was invalid, which
 -- the parent treats as a failure of the tournament, not of a bot.
 runTournamentChild :: [Bot] -> IO ()
 runTournamentChild participants = do
@@ -80,21 +90,26 @@ renderRunRequest acting opponent setup =
     , show opponent
     , show (numerator (setupStopProbability setup))
     , show (denominator (setupStopProbability setup))
+    , show (setupSimulateCallLimit setup)
     , renderStopSeedHex (setupStopSeed setup)
     , renderBotSeedHex (setupBotSeed setup)
     ]
 
 requestTag :: String
-requestTag = "OSGT_RUN_REQUEST_V2"
+requestTag = "OSGT_RUN_REQUEST_V3"
 
 parseRequest :: Int -> String -> Either String RunRequest
 parseRequest participantCount line =
   case words line of
-    [tag, actingText, opponentText, numeratorText, denominatorText, stopSeedText, botSeedText]
+    [tag, actingText, opponentText, numeratorText, denominatorText, limitText, stopSeedText, botSeedText]
       | tag == requestTag -> do
           acting <- parseIndex "acting bot" actingText
           opponent <- parseIndex "opponent" opponentText
           probability <- parseStopProbability numeratorText denominatorText
+          callLimit <-
+            case readMaybe limitText of
+              Just limit | limit >= 1 -> Right limit
+              _ -> Left "invalid simulate-call limit"
           stopSeed <- parseStopSeedHex stopSeedText
           botSeed <- parseBotSeedHex botSeedText
           pure
@@ -104,6 +119,7 @@ parseRequest participantCount line =
               , requestSetup =
                   FinalRunSetup
                     { setupStopProbability = probability
+                    , setupSimulateCallLimit = callLimit
                     , setupStopSeed = stopSeed
                     , setupBotSeed = botSeed
                     }
@@ -120,7 +136,8 @@ parseRequest participantCount line =
           | top > 0 && top <= (bottom :: Integer) -> Right (top % bottom)
         _ -> Left "invalid stop probability"
 
--- | Run the requested bot and describe the outcome. Any exception raised while
+-- | Run the requested bot and describe the outcome. A run that goes over its
+-- simulate-call limit gets its own response. Any other exception raised while
 -- the bot chooses its action, including one raised by a bot it simulates,
 -- becomes an @error@ response, so the parent can tell a failed bot run from a
 -- broken runner.
@@ -134,10 +151,20 @@ performRun participants request = do
           (participants !! requestOpponentBot request)
       )
   case outcome of
-    Right action -> pure ("OSGT_RUN_V1 ok " ++ actionCode action)
-    Left exception -> do
-      message <- describeException exception
-      pure ("OSGT_RUN_V1 error " ++ message)
+    Right result ->
+      pure
+        ( unwords
+            [ "OSGT_RUN_V2 ok"
+            , actionCode (finalRunAction result)
+            , show (finalRunSimulateCalls result)
+            ]
+        )
+    Left exception
+      | Just (SimulateCallLimitExceeded calls) <- fromException exception ->
+          pure ("OSGT_RUN_V2 simulation_limit " ++ show calls)
+      | otherwise -> do
+          message <- describeException exception
+          pure ("OSGT_RUN_V2 error " ++ message)
 
 -- | Turn an exception into one line of at most 'messageCharacterLimit'
 -- characters. Submitted code chose the exception, so producing its text may
@@ -172,7 +199,7 @@ messageCharacterLimit :: Int
 messageCharacterLimit = 500
 
 badRequest :: String -> String
-badRequest message = "OSGT_RUN_V1 bad_request " ++ message
+badRequest message = "OSGT_RUN_V2 bad_request " ++ message
 
 actionCode :: Action -> String
 actionCode C = "C"

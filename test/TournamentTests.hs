@@ -6,6 +6,7 @@ import Data.Word (Word64)
 import GameAPI
 import Match
   ( BotPosition (BotA, BotB)
+  , FinalRunResult (..)
   , MatchConfig (..)
   , MatchId (..)
   , MatchResult (..)
@@ -72,7 +73,11 @@ testFailedRunsScoreAsDefection = do
     (scoredPayoffs (completed 1 0 1 (RunFailed RunTimedOut) (RunCompleted C)))
   where
     failures =
-      [RunRaisedException "message", RunTimedOut, RunCrashed (-9) "killed"]
+      [ RunRaisedException "message"
+      , RunExceededSimulateCalls
+      , RunTimedOut
+      , RunCrashed (-9) "killed"
+      ]
 
 testStrategySummaries :: IO ()
 testStrategySummaries = do
@@ -80,18 +85,20 @@ testStrategySummaries = do
         [ completed 1 0 1 (RunCompleted C) (RunFailed RunTimedOut)
         , completed 2 0 0 (RunCompleted C) (RunCompleted D)
         , completed 3 1 1 (RunFailed (RunRaisedException "boom")) (RunFailed (RunCrashed 1 ""))
+        , completed 4 0 1 (RunFailed RunExceededSimulateCalls) (RunCompleted C)
         ]
   case summarizeStrategies 3 matches of
     [first, second, unused] -> do
       assertEqual
         "strategy 0 summary"
         StrategySummary
-          { summaryMatches = 2
-          , summaryRuns = 3
-          , summaryTotalPayoff = 3 % 2
+          { summaryMatches = 3
+          , summaryRuns = 4
+          , summaryTotalPayoff = 9 % 2
           , summaryCooperatedRuns = 2
           , summaryDefectedRuns = 1
           , summaryErrorRuns = 0
+          , summarySimulationLimitRuns = 1
           , summaryTimeoutRuns = 0
           , summaryCrashedRuns = 0
           }
@@ -99,12 +106,13 @@ testStrategySummaries = do
       assertEqual
         "strategy 1 summary"
         StrategySummary
-          { summaryMatches = 2
-          , summaryRuns = 3
+          { summaryMatches = 3
+          , summaryRuns = 4
           , summaryTotalPayoff = 4
-          , summaryCooperatedRuns = 0
+          , summaryCooperatedRuns = 1
           , summaryDefectedRuns = 0
           , summaryErrorRuns = 1
+          , summarySimulationLimitRuns = 0
           , summaryTimeoutRuns = 1
           , summaryCrashedRuns = 1
           }
@@ -123,14 +131,23 @@ testFinalBotRunsReproduceRunMatch =
             MatchConfig
               { matchId = MatchId identifier
               , matchSimulationDepthStopProbability = 1 % 3
+              , matchSimulateCallLimit = 1000
               }
       expected <- runMatch seeds config botA botB
-      actionA <- runFinalBot (finalRunSetup seeds config BotA) botA botB
-      actionB <- runFinalBot (finalRunSetup seeds config BotB) botB botA
+      resultA <- runFinalBot (finalRunSetup seeds config BotA) botA botB
+      resultB <- runFinalBot (finalRunSetup seeds config BotB) botB botA
       assertEqual
         (label ++ " match " ++ show identifier)
-        (matchActionA expected, matchActionB expected)
-        (actionA, actionB)
+        ( matchActionA expected
+        , matchActionB expected
+        , matchSimulateCallsA expected
+        , matchSimulateCallsB expected
+        )
+        ( finalRunAction resultA
+        , finalRunAction resultB
+        , finalRunSimulateCalls resultA
+        , finalRunSimulateCalls resultB
+        )
   where
     botPairs =
       [ ("random mirror against coin", randomMirror, coin)

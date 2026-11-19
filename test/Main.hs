@@ -9,7 +9,7 @@ import BotRandomness
   , seedBotGenerator
   , seedStopGenerator
   )
-import Control.Exception (SomeException, catch, evaluate)
+import Control.Exception (SomeException, catch, evaluate, try)
 import Control.Monad (forM, forM_, unless)
 import Data.Char (toUpper)
 import Data.List (nub, unfoldr)
@@ -33,6 +33,7 @@ import Match
   )
 import Simulation
   ( BotRunResult (..)
+  , SimulateCallLimitExceeded (..)
   , StopDecisions (..)
   , runBot
   )
@@ -60,6 +61,9 @@ main = do
   testCounterfactualIsSupplied
   testEveryCallTakesItsOwnStop
   testStopDecisionsFollowCallOrder
+  testSimulateCallsAreCounted
+  testSimulateCallLimit
+  testRepeatedSimulationReachesTheLimit
   testSeedCodec
   testSeedDerivation
   testChaChaKnownSequence
@@ -77,6 +81,7 @@ main = do
   testMatchUsesTopLevelActions
   testMatchStopStreamsFollowIdAndPosition
   testMatchUsesStopProbability
+  testMatchReportsSimulateCalls
   testStopsDoNotConsumeBotDraws
   testMatchReproducibility
   testMatchReportsBotFailures
@@ -144,7 +149,7 @@ testEveryCallTakesItsOwnStop = do
   assertEqual "a call can run after an earlier call stopped" D afterStop
   assertEqual "the second call stops on its own decision" C bothStopped
   result <-
-    runBot (StopDecisions [False, False, True]) zeroBotGenerator sequentialSimulator alwaysCooperate
+    runBot generousCallLimit (StopDecisions [False, False, True]) zeroBotGenerator sequentialSimulator alwaysCooperate
   assertEqual "two calls that both run" C (botRunAction result)
   assertEqual "each call takes exactly one decision" [True] (remainingStops result)
 
@@ -156,6 +161,89 @@ testStopDecisionsFollowCallOrder = do
   callerStopped <- runWithStops [False, False, True] nestedOrderProbe alwaysCooperate
   assertEqual "the child takes the decision after its own call" C childStopped
   assertEqual "the caller's next call waits for the child's decisions" D callerStopped
+
+-- | A run counts every simulate call it makes, at every nesting level, and
+-- calls that stop count too.
+testSimulateCallsAreCounted :: IO ()
+testSimulateCallsAreCounted = do
+  noCalls <- countCalls [] alwaysCooperate
+  bothRan <- countCalls [False, False] sequentialSimulator
+  bothStopped <- countCalls [True, True] sequentialSimulator
+  nested <- countCalls [False, True, False] nestedOrderProbe
+  assertEqual "a bot that never simulates makes no calls" 0 noCalls
+  assertEqual "two calls that run" 2 bothRan
+  assertEqual "calls that stop still count" 2 bothStopped
+  assertEqual "a simulated bot's calls count toward the run" 3 nested
+  where
+    countCalls stops target = do
+      result <- runBot generousCallLimit (StopDecisions stops) zeroBotGenerator target alwaysCooperate
+      pure (botRunSimulateCalls result)
+
+-- | A run may make exactly as many calls as its limit; the next call ends the
+-- run before it takes a stop decision.
+testSimulateCallLimit :: IO ()
+testSimulateCallLimit = do
+  atLimit <- runBot 3 (StopDecisions [False, False, False]) zeroBotGenerator threeCalls alwaysCooperate
+  assertEqual "a run may use its whole limit" 3 (botRunSimulateCalls atLimit)
+  -- Only two decisions are supplied, so a third decision would fail
+  -- differently: the limit is checked before the decision is taken.
+  overLimit <- tryRun 2 (StopDecisions [False, False]) threeCalls alwaysCooperate
+  assertEqual
+    "the call after the limit ends the run"
+    (Left (SimulateCallLimitExceeded 3))
+    overLimit
+  -- Nested calls count toward the same limit, so a chain of simulations
+  -- that never stops ends there.
+  endlessChain <-
+    tryRun 10 (StopDecisions (repeat False)) copySimulatedOpponent copySimulatedOpponent
+  assertEqual
+    "a chain that never stops ends at the limit"
+    (Left (SimulateCallLimitExceeded 11))
+    endlessChain
+  where
+    tryRun limit stops target opponent = do
+      outcome <- try (runBot limit stops zeroBotGenerator target opponent)
+      pure (fmap botRunAction outcome)
+
+-- | The reason for the limit. A bot that simulates its opponent twice per
+-- call branches. Against a copy of itself at stop probability 1/5, each call
+-- leads to Binomial(2, 4/5) further calls, so the run never ends with
+-- probability 15/16, and the limit ends it instead. A bot that simulates once
+-- per call forms a single chain, which always ends. Both bots run on the same
+-- 32 fixed stop streams.
+testRepeatedSimulationReachesTheLimit :: IO ()
+testRepeatedSimulationReachesTheLimit = do
+  repeatedOutcomes <- mapM (outcomeWith doubleSimulator) streamIndices
+  singleOutcomes <- mapM (outcomeWith copySimulatedOpponent) streamIndices
+  let reachedLimit = length [() | Left (SimulateCallLimitExceeded _) <- repeatedOutcomes]
+  assertTrue
+    ( "a bot that simulates twice per call reaches the limit in most runs; it did in "
+        ++ show reachedLimit
+        ++ " of 32"
+    )
+    (reachedLimit >= 24)
+  assertTrue
+    "a bot that simulates once per call never reaches the limit"
+    (all isFinished singleOutcomes)
+  where
+    streamIndices = [0 .. 31]
+    callLimit = 10000
+    outcomeWith target index = do
+      outcome <-
+        try
+          ( runBot
+              callLimit
+              (StopDecisions (stopStream (1 % 5) (stopGeneratorFor index)))
+              zeroBotGenerator
+              target
+              target
+          )
+      pure (fmap botRunSimulateCalls outcome)
+    isFinished :: Either SimulateCallLimitExceeded Int -> Bool
+    isFinished = either (const False) (const True)
+    stopGeneratorFor index =
+      seedStopGenerator
+        (deriveStopSeed (tournamentDepthMasterSeed tournamentSeeds) (MatchId index) BotA)
 
 testSeedCodec :: IO ()
 testSeedCodec = do
@@ -349,9 +437,9 @@ testInvalidBernoulliProbabilities =
 testSeedReproducibility :: IO ()
 testSeedReproducibility = do
   let initialGenerator = botGeneratorFor (MatchId 42) BotA
-  first <- runBot noStops initialGenerator oneThirdCooperator alwaysDefect
+  first <- runBot generousCallLimit noStops initialGenerator oneThirdCooperator alwaysDefect
   second <-
-    runBot noStops (botGeneratorFor (MatchId 42) BotA) oneThirdCooperator alwaysDefect
+    runBot generousCallLimit noStops (botGeneratorFor (MatchId 42) BotA) oneThirdCooperator alwaysDefect
   assertEqual
     "same seed reproduces the bot action"
     (botRunAction first)
@@ -369,7 +457,7 @@ testSimulatedBotUsesSameRandomGenerator = do
       (_, afterFirstDraw) = sampleBotUniform 3 initialGenerator
       (_, expectedGenerator) = sampleBotUniform 3 afterFirstDraw
   result <-
-    runBot (StopDecisions [False]) initialGenerator simulateUniformThenDrawAgain alwaysCooperate
+    runBot generousCallLimit (StopDecisions [False]) initialGenerator simulateUniformThenDrawAgain alwaysCooperate
   assertEqual
     "a simulated bot uses random values before its caller continues"
     (nextBotWord expectedGenerator)
@@ -386,17 +474,26 @@ testInvalidInputs = do
           alwaysCooperate
           alwaysDefect
       pure ()
+  forM_ [0, -1] $ \limit ->
+    assertThrows ("simulate-call limit " ++ show limit ++ " is rejected") $ do
+      _ <-
+        runMatch
+          tournamentSeeds
+          matchConfig {matchSimulateCallLimit = limit}
+          alwaysCooperate
+          alwaysDefect
+      pure ()
   assertThrows "zero uniform upper bound is rejected" $ do
-    _ <- runBot noStops zeroBotGenerator zeroBoundBot alwaysDefect
+    _ <- runBot generousCallLimit noStops zeroBotGenerator zeroBoundBot alwaysDefect
     pure ()
   assertThrows "negative uniform upper bound is rejected" $ do
-    _ <- runBot noStops zeroBotGenerator negativeBoundBot alwaysDefect
+    _ <- runBot generousCallLimit noStops zeroBotGenerator negativeBoundBot alwaysDefect
     pure ()
 
 testFinalActionIsEvaluated :: IO ()
 testFinalActionIsEvaluated =
   assertThrows "a failed final action is not returned as success" $ do
-    _ <- runBot noStops zeroBotGenerator invalidAction alwaysDefect
+    _ <- runBot generousCallLimit noStops zeroBotGenerator invalidAction alwaysDefect
     pure ()
 
 testMatchUsesTopLevelActions :: IO ()
@@ -451,6 +548,17 @@ testMatchUsesStopProbability = do
     "with stop probability one every simulate call stops"
     (C, C)
     (matchActionA result, matchActionB result)
+
+testMatchReportsSimulateCalls :: IO ()
+testMatchReportsSimulateCalls = do
+  result <- runMatch tournamentSeeds matchConfig simulateThenCooperate alwaysDefect
+  assertEqual
+    "a match reports each run's simulate calls"
+    (1, 0)
+    (matchSimulateCallsA result, matchSimulateCallsB result)
+  assertThrows "runMatch reports a run over its simulate-call limit" $ do
+    _ <- runMatch tournamentSeeds matchConfig {matchSimulateCallLimit = 1} sequentialSimulator alwaysCooperate
+    pure ()
 
 testStopsDoNotConsumeBotDraws :: IO ()
 testStopsDoNotConsumeBotDraws = do
@@ -508,7 +616,12 @@ matchConfig =
   MatchConfig
     { matchId = MatchId 1
     , matchSimulationDepthStopProbability = 1 % 3
+    , matchSimulateCallLimit = 1000
     }
+
+-- | A limit no test bot reaches unless the test means it to.
+generousCallLimit :: Int
+generousCallLimit = 1000000
 
 expectedHalfAction :: MatchId -> BotPosition -> Action
 expectedHalfAction identifier position =
@@ -522,6 +635,20 @@ sequentialSimulator = bot $ \_ -> do
   if firstResult == Just C && secondResult == Just D
     then pure C
     else pure D
+
+threeCalls :: Bot
+threeCalls = bot $ \_ -> do
+  _ <- simulate alwaysCooperate alwaysCooperate
+  _ <- simulate alwaysCooperate alwaysCooperate
+  _ <- simulate alwaysCooperate alwaysCooperate
+  pure C
+
+-- | Simulate the opponent twice against this bot, then defect.
+doubleSimulator :: Bot
+doubleSimulator = bot $ \opponent -> do
+  _ <- simulate opponent doubleSimulator
+  _ <- simulate opponent doubleSimulator
+  pure D
 
 -- | Ignore the first call's result and report whether the second ran.
 reportSecondCall :: Bot
@@ -601,6 +728,7 @@ runWithStops :: [Bool] -> Bot -> Bot -> IO Action
 runWithStops stops target opponent = do
   result <-
     runBot
+      generousCallLimit
       (StopDecisions stops)
       (botGeneratorFor (MatchId 10) BotA)
       target

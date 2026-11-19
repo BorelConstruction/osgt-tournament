@@ -60,6 +60,7 @@ data BenchmarkStatus
   | BenchmarkCompileError
   | BenchmarkLinkError
   | BenchmarkRuntimeError
+  | BenchmarkSimulationLimit
   | BenchmarkTimeout
   | BenchmarkError
   deriving (Eq, Show)
@@ -77,6 +78,8 @@ data MatchRecord = MatchRecord
   , recordBaselineAction :: !Action
   , recordSubmissionPayoff :: !Int
   , recordBaselinePayoff :: !Int
+  , recordSubmissionSimulateCalls :: !Int
+  , recordBaselineSimulateCalls :: !Int
   }
 
 data ActionCounts = ActionCounts
@@ -118,7 +121,19 @@ data ChildMatchResult = ChildMatchResult
   , childActionB :: !Action
   , childPayoffA :: !Int
   , childPayoffB :: !Int
+  , childSimulateCallsA :: !Int
+  , childSimulateCallsB :: !Int
   }
+
+-- | What the runner reported for one match: its result, or which of its two
+-- final bot runs went over the simulate-call limit.
+data ChildOutcome
+  = ChildCompleted ChildMatchResult
+  | ChildReachedSimulateCallLimit LimitedRun
+
+data LimitedRun
+  = SubmissionRun
+  | BaselineRun
 
 compileTimeoutSeconds :: Int
 compileTimeoutSeconds = 30
@@ -323,7 +338,8 @@ buildRunner temporaryDirectory toolchain = do
           pure (Right executable)
 
 -- | Run each planned match in a fresh child process. Stop at the first timeout,
--- nonzero exit, or malformed response while retaining completed-match results.
+-- nonzero exit, run over the simulate-call limit, or malformed response while
+-- retaining completed-match results.
 runDevelopmentMatches
   :: Bool
   -> FilePath
@@ -389,11 +405,33 @@ runDevelopmentMatches includeMatches workingDirectory executable compileDiagnost
                   (Just (FailureContext "runner_protocol" (Just plannedMatch)))
                   (reverse completed)
                 )
-            Right childResult ->
+            Right (ChildReachedSimulateCallLimit limitedRun) ->
+              pure
+                (makeReport
+                  includeMatches
+                  BenchmarkSimulationLimit
+                  ( compileDiagnostics
+                      ++ [simulateCallLimitDiagnostic plannedMatch limitedRun]
+                  )
+                  (Just (FailureContext "match" (Just plannedMatch)))
+                  (reverse completed)
+                )
+            Right (ChildCompleted childResult) ->
               go
                 environment
                 (normalizeMatch plannedMatch childResult : completed)
                 remainingMatches
+
+-- | Explain which run went over the simulate-call limit, without stating the
+-- limit itself.
+simulateCallLimitDiagnostic :: DevelopmentMatch -> LimitedRun -> String
+simulateCallLimitDiagnostic _ SubmissionRun =
+  "the submission's run started more simulate calls than the limit allows"
+simulateCallLimitDiagnostic DevelopmentMatch {developmentMatchBaseline} BaselineRun =
+  "the "
+    ++ baselineNameText developmentMatchBaseline
+    ++ " baseline's run started more simulate calls than the limit allows"
+    ++ " while playing the submission"
 
 runnerArguments :: DevelopmentMatch -> [String]
 runnerArguments DevelopmentMatch {developmentMatchBaseline, developmentMatchId = MatchId identifier} =
@@ -401,25 +439,37 @@ runnerArguments DevelopmentMatch {developmentMatchBaseline, developmentMatchId =
   , show identifier
   ]
 
--- | Decode the child runner's fixed, versioned five-field protocol. Reject
--- truncated or malformed output instead of inventing an action or payoff.
-parseChildResult :: CapturedOutput -> Either String ChildMatchResult
+-- | Decode the child runner's fixed, versioned protocol: either
+-- @OSGT_MATCH_V3 ok ACTION-A ACTION-B PAYOFF-A PAYOFF-B CALLS-A CALLS-B@ or
+-- @OSGT_MATCH_V3 simulation_limit RUN@. Reject truncated or malformed output
+-- instead of inventing an action or payoff.
+parseChildResult :: CapturedOutput -> Either String ChildOutcome
 parseChildResult CapturedOutput {capturedBytes, capturedWasTruncated}
   | capturedWasTruncated = Left "baseline runner output exceeded 1 MiB"
   | otherwise =
       case words (BS8.unpack capturedBytes) of
-        ["OSGT_MATCH_V2", actionAText, actionBText, payoffAText, payoffBText] -> do
+        ["OSGT_MATCH_V3", "ok", actionAText, actionBText, payoffAText, payoffBText, callsAText, callsBText] -> do
           actionA <- parseAction actionAText
           actionB <- parseAction actionBText
           payoffA <- readField "payoff A" payoffAText
           payoffB <- readField "payoff B" payoffBText
+          callsA <- readField "simulate-call count A" callsAText
+          callsB <- readField "simulate-call count B" callsBText
           pure
-            ChildMatchResult
-              { childActionA = actionA
-              , childActionB = actionB
-              , childPayoffA = payoffA
-              , childPayoffB = payoffB
-              }
+            ( ChildCompleted
+                ChildMatchResult
+                  { childActionA = actionA
+                  , childActionB = actionB
+                  , childPayoffA = payoffA
+                  , childPayoffB = payoffB
+                  , childSimulateCallsA = callsA
+                  , childSimulateCallsB = callsB
+                  }
+            )
+        ["OSGT_MATCH_V3", "simulation_limit", "submission"] ->
+          Right (ChildReachedSimulateCallLimit SubmissionRun)
+        ["OSGT_MATCH_V3", "simulation_limit", "baseline"] ->
+          Right (ChildReachedSimulateCallLimit BaselineRun)
         _ -> Left "baseline runner returned malformed output"
 
 readField :: Read value => String -> String -> Either String value
@@ -436,7 +486,7 @@ parseAction _ = Left "baseline runner returned an invalid action"
 -- | The development suite always runs the submission as player A. Rename the
 -- positional child fields here so reports use semantic participant roles.
 normalizeMatch :: DevelopmentMatch -> ChildMatchResult -> MatchRecord
-normalizeMatch DevelopmentMatch {developmentMatchBaseline, developmentMatchRepetition, developmentMatchId} ChildMatchResult {childActionA, childActionB, childPayoffA, childPayoffB} =
+normalizeMatch DevelopmentMatch {developmentMatchBaseline, developmentMatchRepetition, developmentMatchId} ChildMatchResult {childActionA, childActionB, childPayoffA, childPayoffB, childSimulateCallsA, childSimulateCallsB} =
   MatchRecord
     { recordBaseline = developmentMatchBaseline
     , recordRepetition = developmentMatchRepetition
@@ -445,6 +495,8 @@ normalizeMatch DevelopmentMatch {developmentMatchBaseline, developmentMatchRepet
     , recordBaselineAction = childActionB
     , recordSubmissionPayoff = childPayoffA
     , recordBaselinePayoff = childPayoffB
+    , recordSubmissionSimulateCalls = childSimulateCallsA
+    , recordBaselineSimulateCalls = childSimulateCallsB
     }
 
 makeReport
@@ -574,6 +626,7 @@ benchmarkExitCode report =
     BenchmarkCompileError -> ExitFailure 1
     BenchmarkLinkError -> ExitFailure 2
     BenchmarkRuntimeError -> ExitFailure 2
+    BenchmarkSimulationLimit -> ExitFailure 2
     BenchmarkTimeout -> ExitFailure 2
     BenchmarkError -> ExitFailure 2
 
@@ -609,7 +662,7 @@ instance ToJSON FailureContext where
       )
 
 instance ToJSON MatchRecord where
-  toJSON MatchRecord {recordBaseline, recordRepetition, recordMatchId = MatchId identifier, recordSubmissionAction, recordBaselineAction, recordSubmissionPayoff, recordBaselinePayoff} =
+  toJSON MatchRecord {recordBaseline, recordRepetition, recordMatchId = MatchId identifier, recordSubmissionAction, recordBaselineAction, recordSubmissionPayoff, recordBaselinePayoff, recordSubmissionSimulateCalls, recordBaselineSimulateCalls} =
     object
       [ "baseline" .= baselineNameText recordBaseline
       , "repetition" .= recordRepetition
@@ -618,6 +671,8 @@ instance ToJSON MatchRecord where
       , "baseline_action" .= actionText recordBaselineAction
       , "submission_payoff" .= recordSubmissionPayoff
       , "baseline_payoff" .= recordBaselinePayoff
+      , "submission_simulate_calls" .= recordSubmissionSimulateCalls
+      , "baseline_simulate_calls" .= recordBaselineSimulateCalls
       ]
 
 instance ToJSON BaselineSummary where
@@ -656,6 +711,7 @@ benchmarkStatusText BenchmarkOk = "ok"
 benchmarkStatusText BenchmarkCompileError = "compile_error"
 benchmarkStatusText BenchmarkLinkError = "link_error"
 benchmarkStatusText BenchmarkRuntimeError = "runtime_error"
+benchmarkStatusText BenchmarkSimulationLimit = "simulation_limit"
 benchmarkStatusText BenchmarkTimeout = "timeout"
 benchmarkStatusText BenchmarkError = "error"
 

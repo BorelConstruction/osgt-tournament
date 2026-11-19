@@ -21,12 +21,15 @@ newtype StrategyM a = HiddenM (Env -> IO a)
 -- | The operations available while one final bot run executes. The runner
 -- creates them once per run, and every nested simulation in the run shares
 -- them: all calls to 'uniform' update the same random generator, and every
--- 'simulate' call, at any nesting level, takes the run's next stop decision.
+-- 'simulate' call, at any nesting level, counts toward the run's limit and
+-- takes the run's next stop decision.
 data Env = Env
   { runUniformOperation :: Integer -> IO Integer
-  , -- | Called once at the start of every 'simulate' call. 'True' means the
-    -- call stops: it returns 'Nothing' without running its child.
-    drawSimulationStop :: IO Bool
+  , -- | Called once at the start of every 'simulate' call. It counts the
+    -- call, ends the run when the count goes over the run's limit, and
+    -- otherwise takes the run's next stop decision. 'True' means the call
+    -- stops: it returns 'Nothing' without running its child.
+    beginSimulateCall :: IO Bool
   }
 
 instance Functor StrategyM where

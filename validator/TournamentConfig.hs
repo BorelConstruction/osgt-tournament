@@ -34,6 +34,8 @@ import TournamentSeeds
 data TournamentConfig = TournamentConfig
   { configRepetitionsPerPair :: !Int
   , configStopProbability :: !Rational
+  , -- | The most simulate calls one final bot run may make.
+    configSimulateCallLimit :: !Int
   , configIncludeSelfPlay :: !Bool
   , -- | Wall-clock limit for one final bot run, including process start-up.
     configRunTimeoutSeconds :: !Int
@@ -52,6 +54,7 @@ data StrategyEntry = StrategyEntry
 data RawConfig = RawConfig
   { rawRepetitionsPerPair :: Int
   , rawStopProbability :: String
+  , rawSimulateCallLimit :: Int
   , rawIncludeSelfPlay :: Bool
   , rawRunTimeoutSeconds :: Int
   , rawStrategies :: [(String, FilePath)]
@@ -85,6 +88,7 @@ readTournamentConfig configPath = do
                     TournamentConfig
                       { configRepetitionsPerPair = rawRepetitionsPerPair raw
                       , configStopProbability = stopProbability
+                      , configSimulateCallLimit = rawSimulateCallLimit raw
                       , configIncludeSelfPlay = rawIncludeSelfPlay raw
                       , configRunTimeoutSeconds = rawRunTimeoutSeconds raw
                       , configStrategies =
@@ -106,6 +110,7 @@ parseRawConfig =
     requireOnlyFields
       [ "repetitions_per_pair"
       , "simulation_depth_stop_probability"
+      , "simulate_call_limit"
       , "include_self_play"
       , "run_timeout_seconds"
       , "strategies"
@@ -115,6 +120,7 @@ parseRawConfig =
     RawConfig
       <$> fields .: "repetitions_per_pair"
       <*> fields .: "simulation_depth_stop_probability"
+      <*> fields .: "simulate_call_limit"
       <*> fields .: "include_self_play"
       <*> fields .: "run_timeout_seconds"
       <*> mapM parseStrategy strategyValues
@@ -141,6 +147,8 @@ checkRawConfig :: RawConfig -> Either String Rational
 checkRawConfig raw
   | rawRepetitionsPerPair raw < 1 =
       Left "repetitions_per_pair must be at least 1"
+  | rawSimulateCallLimit raw < 1 =
+      Left "simulate_call_limit must be at least 1"
   | rawRunTimeoutSeconds raw < 1
       || rawRunTimeoutSeconds raw > maxBound `div` 1000000 =
       Left "run_timeout_seconds must be a positive whole number"
