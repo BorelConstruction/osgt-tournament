@@ -67,9 +67,9 @@ cooperateBot = bot (const (pure C))
 defectBot :: Bot
 defectBot = bot (const (pure D))
 
--- | Copy the opponent's action when simulation is available. Cooperate at
--- the depth cutoff so mutual FairBot simulation resolves to cooperation.
--- This is the specification's FaitBot.
+-- | Copy the opponent's action when the simulation runs. Cooperate when it
+-- stops, so mutual FairBot simulation resolves to cooperation. This is the
+-- specification's MirrorBot.
 fairBot :: Bot
 fairBot = bot (mirrorAs fairBot)
 
@@ -85,11 +85,12 @@ coinTossBot = bot $ \_ -> do
 -- against 'fairBot'.
 --
 -- This follows the epsilon-grounded FairBot of Oesterheld (2019). Here the
--- sampled depth limit already ends every simulation chain, so epsilon does not
--- have to guarantee termination. Its remaining effect is unconditional
+-- runner's stop decisions already end every simulation chain, so epsilon does
+-- not have to guarantee termination. Its remaining effect is unconditional
 -- cooperation with probability epsilon, including against 'defectBot'.
 -- Mutual play with a copy of itself always cooperates: each level either
--- cooperates directly or copies a level that does, and the cutoff cooperates.
+-- cooperates directly or copies a level that does, and a stopped simulation
+-- cooperates.
 epsilonNaiveFairBot :: Bot
 epsilonNaiveFairBot = bot $ \opponent -> do
   draw <- uniform epsilonNaiveFairDenominator
@@ -106,8 +107,8 @@ epsilonNaiveFairDenominator = 10
 -- 'defectBot'. If the opponent would still cooperate, defect. Otherwise
 -- mirror the opponent, simulating it against this bot.
 --
--- At the depth cutoff both simulations return 'Nothing', so the bot
--- cooperates.
+-- The two simulations stop independently. When the test stops, the bot
+-- mirrors; when the mirroring simulation stops, it cooperates.
 exploitBot :: Bot
 exploitBot = bot $ \opponent -> do
   responseToDefector <- simulate opponent defectBot
@@ -119,8 +120,8 @@ exploitBot = bot $ \opponent -> do
 -- simulating it against 'cooperateBot'. If the opponent would defect there,
 -- defect. Otherwise mirror the opponent, simulating it against this bot.
 --
--- At the depth cutoff both simulations return 'Nothing', so the bot
--- cooperates.
+-- The two simulations stop independently. When the test stops, the bot
+-- mirrors; when the mirroring simulation stops, it cooperates.
 punishBot :: Bot
 punishBot = bot $ \opponent -> do
   responseToCooperator <- simulate opponent cooperateBot
@@ -128,22 +129,21 @@ punishBot = bot $ \opponent -> do
     Just D -> pure D
     _ -> mirrorAs punishBot opponent
 
--- | Spend the whole simulation budget, then defect.
+-- | Simulate itself until a simulation stops, then defect.
 --
--- The budget is the match's sampled depth limit. Repeated simulations at one
--- level do not use it up, because each caller keeps its own depth. Only nested
--- simulations do. A simulation of the opponent would nest only as deeply as
--- the opponent chooses, so this bot simulates itself instead. Each copy
--- simulates another copy one level deeper until the cutoff returns 'Nothing'.
--- The chain therefore reaches the limit in one call per level, never runs the
--- opponent's code, and ignores every result.
+-- Each copy simulates another copy against the opponent, so the chain of
+-- self-simulations ends only when one of its calls stops. It never runs the
+-- opponent's code and ignores every result. This bot was written to spend the
+-- whole of a match's sampled depth. Simulations now stop call by call, so
+-- there is no such budget, and the chain is only as long as any other
+-- one-call-per-level chain.
 budgetBurnerBot :: Bot
 budgetBurnerBot = bot $ \opponent -> do
   _ <- simulate budgetBurnerBot opponent
   pure D
 
 -- | Simulate the opponent against the given bot, normally the caller itself,
--- and copy its action. Cooperate when the depth cutoff returns 'Nothing'.
+-- and copy its action. Cooperate when the simulation stops.
 mirrorAs :: Bot -> Bot -> StrategyM Action
 mirrorAs self opponent = do
   simulatedAction <- simulate opponent self

@@ -15,7 +15,7 @@ module SubmissionTournament
   , runTournament
   ) where
 
-import Control.Exception (IOException, SomeException, displayException, evaluate, try)
+import Control.Exception (IOException, SomeException, displayException, try)
 import Control.Monad (filterM, forM_, unless, when)
 import Crypto.Hash (Digest, SHA256, hash)
 import Data.Aeson (ToJSON (toJSON), Value (Null), encode, object, (.=))
@@ -35,12 +35,11 @@ import GHC.Clock (getMonotonicTimeNSec)
 import Game (Action (C, D))
 import Match
   ( BotPosition (BotA, BotB)
-  , BotSeed
+  , FinalRunSetup
   , MatchConfig (..)
   , MatchId (..)
   , TournamentSeeds
-  , matchBotSeed
-  , sampleMatchDepth
+  , finalRunSetup
   )
 import SubmissionValidation
   ( CapturedOutput (..)
@@ -89,7 +88,8 @@ import TournamentConfig
   , readTournamentConfig
   , readTournamentSeeds
   )
-import TournamentSeeds (randomnessFormatVersion, renderBotSeedHex)
+import TournamentChild (renderRunRequest)
+import TournamentSeeds (randomnessFormatVersion)
 
 data TournamentStatus
   = TournamentOk
@@ -454,7 +454,7 @@ checkRunnerProtocol
 checkRunnerProtocol workingDirectory environment executable = do
   result <-
     runCapturedProcessWithInput
-      (Just (BS8.pack "OSGT_RUN_REQUEST_V1 probe\n"))
+      (Just (BS8.pack "OSGT_RUN_REQUEST_V2 probe\n"))
       buildTimeoutSeconds
       workingDirectory
       environment
@@ -608,8 +608,8 @@ playMatches config seeds outputDirectory executable plannedMatches =
     strategies = configStrategies config
     matchCount = length plannedMatches
 
--- | Play one match: sample its depth and derive both bot seeds here, in the
--- parent, then perform the two final bot runs in separate child processes.
+-- | Play one match: derive both runs' stop and bot seeds here, in the parent,
+-- then perform the two final bot runs in separate child processes.
 playMatch
   :: TournamentConfig
   -> TournamentSeeds
@@ -630,10 +630,7 @@ playMatch config seeds environment executable planned = do
           executable
           acting
           opponent
-          sampledDepth
-          (matchBotSeed seeds matchConfig position)
-      sampledDepth = sampleMatchDepth seeds matchConfig
-  _ <- evaluate sampledDepth
+          (finalRunSetup seeds matchConfig position)
   runA <- runFor (plannedStrategyA planned) (plannedStrategyB planned) BotA
   case runA of
     Left diagnostics -> pure (Left diagnostics)
@@ -646,7 +643,6 @@ playMatch config seeds environment executable planned = do
             { recordMatch =
                 CompletedMatch
                   { completedPlan = planned
-                  , completedSampledDepth = sampledDepth
                   , completedOutcomeA = outcomeA
                   , completedOutcomeB = outcomeB
                   }
@@ -655,29 +651,18 @@ playMatch config seeds environment executable planned = do
             }
 
 -- | Perform one final bot run in a fresh child process and classify its
--- outcome. The request travels on standard input, so the derived bot seed
--- never appears in a process argument list.
+-- outcome. The request travels on standard input, so the run's derived seeds
+-- never appear in a process argument list.
 runFinalBotProcess
   :: Int
   -> [(String, String)]
   -> FilePath
   -> Int
   -> Int
-  -> Integer
-  -> BotSeed
+  -> FinalRunSetup
   -> IO (Either InfrastructureFailure (RunOutcome, Integer))
-runFinalBotProcess timeoutSeconds environment executable acting opponent sampledDepth botSeed = do
-  let request =
-        BS8.pack
-          ( unwords
-              [ "OSGT_RUN_REQUEST_V1"
-              , show acting
-              , show opponent
-              , show sampledDepth
-              , renderBotSeedHex botSeed
-              ]
-              ++ "\n"
-          )
+runFinalBotProcess timeoutSeconds environment executable acting opponent setup = do
+  let request = BS8.pack (renderRunRequest acting opponent setup ++ "\n")
   started <- getMonotonicTimeNSec
   result <-
     runCapturedProcessWithInput
@@ -890,7 +875,6 @@ matchRecordValue strategies MatchRecord {recordMatch, recordRuntimeMillisecondsA
       , "repetition" .= plannedRepetition planned
       , "strategy_a_id" .= strategyIdAt strategies (plannedStrategyA planned)
       , "strategy_b_id" .= strategyIdAt strategies (plannedStrategyB planned)
-      , "sampled_simulation_depth" .= completedSampledDepth recordMatch
       ]
         ++ runFields "a" (completedOutcomeA recordMatch) payoffA recordRuntimeMillisecondsA
         ++ runFields "b" (completedOutcomeB recordMatch) payoffB recordRuntimeMillisecondsB

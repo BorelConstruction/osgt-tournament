@@ -27,15 +27,12 @@ data PlannedMatch = PlannedMatch
   }
   deriving (Eq, Show)
 
--- | List every match of a round-robin among @strategyCount@ strategies. Each
--- pair of different strategies plays @repetitions@ matches; with self-play,
--- each strategy also plays @repetitions@ matches against its own copy.
---
--- Bots cannot observe which position they occupy, so each pair is listed once,
--- with the strategy that comes first in the configuration as player A.
--- Match IDs count from 1 in pair order and then repetition order. The list
--- therefore depends only on the configuration, and every match has its ID
--- before any match runs.
+-- Match IDs are assigned when the list is built, before any match runs:
+-- each pair's repetitions get consecutive IDs, pair by pair. For example,
+-- with strategies [x, y, z], two repetitions, and self-play, matches 1-2 are
+-- x vs x, 3-4 are x vs y, 5-6 are x vs z, 7-8 are y vs y, 9-10 are y vs z,
+-- and 11-12 are z vs z. An ID therefore depends only on the configuration,
+-- not on the order in which matches run.
 planRoundRobin :: Int -> Int -> Bool -> [PlannedMatch]
 planRoundRobin strategyCount repetitions includeSelfPlay =
   zipWith toPlannedMatch [1 ..] rows
@@ -87,7 +84,6 @@ scoredAction (RunFailed _) = D
 -- | One match whose two final bot runs both finished, successfully or not.
 data CompletedMatch = CompletedMatch
   { completedPlan :: !PlannedMatch
-  , completedSampledDepth :: !Integer
   , completedOutcomeA :: !RunOutcome
   , completedOutcomeB :: !RunOutcome
   }

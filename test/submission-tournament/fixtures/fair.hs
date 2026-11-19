@@ -2,7 +2,7 @@ module Submission (submission) where
 
 import GameAPI
 
--- Copy what the opponent does against this bot; cooperate at the depth limit.
+-- Copy what the opponent does against this bot; cooperate when the simulation stops.
 submission :: Bot
 submission =
   bot

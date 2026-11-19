@@ -4,7 +4,7 @@
 
 The submitted-file CLI is `osgt`. This document covers its two development
 command paths: `validate`, which only checks source and types, and
-`baselines`, which compiles and runs the bot in the fixed `development-v4`
+`baselines`, which compiles and runs the bot in the fixed `development-v5`
 suite. The third command, `tournament`, applies the same preflight and
 restricted compilation to many strategies; the README and Section 31 of the
 design specification describe it. The separate `osgt-example` executable runs the two
@@ -109,7 +109,7 @@ The individual tool and compiler invocations are:
    `CheckSubmission.o`. There is no preceding `TypecheckOnly` call. The wrapper
    artifacts only prove the interface and are never linked; `Submission.hi` is
    needed to compile the runner and `Submission.o` is needed by the linker
-   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L148-L222)).
+   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L146-L220)).
 
 5. **Runner object generation.** After confirming the two submission
    artifacts, `compileAndRun` deletes both copied source files and the wrapper's
@@ -119,7 +119,7 @@ The individual tool and compiler invocations are:
    `runner-internal` package. GHC reads `Main.hs`, `Submission.hi`, and package
    interfaces and produces `Main.hi` and `Main.o`. Since `Submission.hs` is
    gone, this broader compiler context cannot recompile the untrusted source
-   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L182-L279)).
+   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L180-L277)).
 
 6. **Linking.** A separate GHC invocation reads `Main.o`, `Submission.o`, and
    the installed libraries and writes `osgt-baseline-runner`. A nonzero
@@ -127,7 +127,7 @@ The individual tool and compiler invocations are:
    `runner_compile`; a nonzero linker exit is `link_error` with phase
    `link`. Either invocation can instead produce `timeout`. None of these
    stages executes the bot
-   ([`buildRunner`](../validator/SubmissionBenchmarks.hs#L280-L325)).
+   ([`buildRunner`](../validator/SubmissionBenchmarks.hs#L278-L323)).
 
 7. **Running the executable.** This is not a compiler stage. For each planned
    match, the parent passes a baseline name and match ID to a fresh runner
@@ -136,13 +136,13 @@ The individual tool and compiler invocations are:
    Later simulations can invoke it additional times. Thus object generation and
    linking do not test termination or runtime behavior
    ([`runner/Main.hs`](../validator/runner/Main.hs#L22-L41),
-   [`Simulation.hs`](../core/Simulation.hs#L36-L69)).
+   [`Simulation.hs`](../core/Simulation.hs#L53-L90)).
 
 All GHC compilation and link calls on the baseline path have a fixed 30-second
 wall timeout; each match process has five seconds. `runCapturedProcess` drains
 bounded stdout/stderr concurrently, starts each command in its own process
 group, and kills that group when the command exits or times out
-([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L125-L129),
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L123-L127),
 [`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L690-L821)).
 The toolchain setup commands also have 30-second timeouts, but a setup timeout
 is an initialization error, not a submission or match `timeout` status.
@@ -153,28 +153,30 @@ network, memory, or CPU security sandbox.
 
 `developmentMatches` is a fixed list of 80 `DevelopmentMatch` values: ten each
 against `cooperate`, `defect`, `fair`, `coin_toss`, `epsilon_naive_fair`,
-`exploit`, `punish`, and `budget_burner`, with stable match IDs 1 through 80. The suite fixes the depth stop probability at `1/5` and uses
-public development seeds
-([`DevelopmentSuite.hs`](../core/DevelopmentSuite.hs#L22-L86),
+`exploit`, `punish`, and `budget_burner`, with stable match IDs 1 through 80.
+The suite fixes the simulation stop probability at `1/5` and uses public
+development seeds
+([`DevelopmentSuite.hs`](../core/DevelopmentSuite.hs#L22-L87),
 [`Baselines.hs`](../core/Baselines.hs#L23-L152)).
 
-Inside the child, `runMatch` derives a depth seed and separate A/B bot seeds
-from the match ID. It samples one maximum simulation depth, runs the submission
-as player A, then the baseline as player B with that same depth, and scores only
-their two final actions. A call to `simulate` runs the target bot one level
-shallower, returns `Nothing` at depth zero, and shares the caller's random
-stream; simulated actions do not receive payoffs
-([`Match.hs`](../core/Match.hs#L65-L138),
-[`Simulation.hs`](../core/Simulation.hs#L18-L69),
+Inside the child, `runMatch` derives a stop seed and a bot seed for each of the
+positions A and B from the match ID. It runs the submission as player A, then
+the baseline as player B, each with its own streams, and scores only their two
+final actions. Every call to `simulate` first takes the run's next stop
+decision: with probability `1/5` it returns `Nothing`, and otherwise it runs
+the target bot, which shares the caller's stop decisions and random stream.
+Simulated actions do not receive payoffs
+([`Match.hs`](../core/Match.hs#L76-L157),
+[`Simulation.hs`](../core/Simulation.hs#L20-L90),
 [`Game.hs`](../core/Game.hs#L10-L15)).
 
 The child renders its `MatchResult` as exactly
-`OSGT_MATCH_V1 depth actionA actionB payoffA payoffB`. An uncaught bot error
+`OSGT_MATCH_V2 actionA actionB payoffA payoffB`. An uncaught bot error
 makes the child exit nonzero; nontermination reaches the five-second timeout;
 and extra protocol tokens, truncated output, or malformed stdout fails parsing.
 Each case stops the suite without inventing an action or payoff
-([`renderResult`](../validator/runner/Main.hs#L56-L65),
-[`runDevelopmentMatches`](../validator/SubmissionBenchmarks.hs#L327-L426)).
+([`renderResult`](../validator/runner/Main.hs#L56-L64),
+[`runDevelopmentMatches`](../validator/SubmissionBenchmarks.hs#L325-L422)).
 
 ## Report construction
 
@@ -189,9 +191,9 @@ renamed to the semantic roles "submission" and "baseline".
 
 `MatchResult` originates in the runner's `runMatch`; it has gameplay values but
 no baseline name, repetition, or match ID
-([`Match.hs`](../core/Match.hs#L53-L63)). `DevelopmentMatch` supplies those
+([`Match.hs`](../core/Match.hs#L65-L74)). `DevelopmentMatch` supplies those
 planned identifiers. The parent-side report types are defined together in
-[`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L58-L123):
+[`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L58-L121):
 
 - `ChildMatchResult` is the validated parent-side decoding of the six protocol
   fields.
@@ -222,20 +224,20 @@ passes those records to `summarizeMatches`, which visits baselines in registry
 order, omits any baseline with no completed match, and uses `foldSummary` to
 construct counts and totals before calculating means. A partially completed
 baseline therefore gets a partial summary
-([`makeReport`](../validator/SubmissionBenchmarks.hs#L454-L468),
-[`summarizeMatches`](../validator/SubmissionBenchmarks.hs#L506-L567)).
+([`makeReport`](../validator/SubmissionBenchmarks.hs#L449-L463),
+[`summarizeMatches`](../validator/SubmissionBenchmarks.hs#L501-L562)).
 
 Nothing in this report pipeline is mutated. Haskell record-update syntax in
 `addRecord` and `withCompileDiagnostics` constructs a new record; the recursive
 loop likewise carries a new list on each call. In particular, "updating a
 report" means returning a new `BaselineReport`, not changing an existing value
-([`withCompileDiagnostics`](../validator/SubmissionBenchmarks.hs#L474-L479)).
+([`withCompileDiagnostics`](../validator/SubmissionBenchmarks.hs#L469-L474)).
 
 The fixed `baseline_set` and `settings` fields are not stored in
 `BaselineReport`. Its `ToJSON` instance adds them from `DevelopmentSuite`
 constants during encoding. The same instances omit `failure` when it is
 `Nothing` and omit `matches` when it is `Nothing`
-([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L569-L657)).
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L564-L651)).
 
 ### Reports when execution stops early
 
@@ -249,7 +251,7 @@ constants during encoding. The same instances omit `failure` when it is
 
 `reportFromValidation`, `emptyFailureReport`, and the match-loop calls to
 `makeReport` construct these variants
-([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L327-L504)).
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L325-L499)).
 The failed match itself appears only as context and contributes no action or
 score. `validate` does not construct a `BaselineReport`; it directly renders a
 `ValidationResult { validationStatus, validationDiagnostics }`
@@ -288,12 +290,12 @@ cabal run osgt -- baselines test/submission-validation/fixtures/accept-always-co
    source as `Main.hs`, compiles it to `Main.o`, and links
    `Main.o + Submission.o` into `osgt-baseline-runner`.
 4. The first plan value is `DevelopmentMatch Cooperate 1 (MatchId 1)`, so the
-   parent starts the executable with `cooperate 1`. With the fixed development
-   seed, `runMatch` samples depth 1. The submission returns `C`, the cooperate
+   parent starts the executable with `cooperate 1`. Neither bot simulates, so
+   no stop decision is taken. The submission returns `C`, the cooperate
    baseline returns `C`, and the payoff is `(2, 2)`. The child writes
-   `OSGT_MATCH_V1 1 C C 2 2`; `parseChildResult` creates a `ChildMatchResult`
-   with those five values, and `normalizeMatch` creates a `MatchRecord` for
-   `Cooperate`, repetition 1, ID 1, depth 1, actions `C/C`, and payoffs `2/2`.
+   `OSGT_MATCH_V2 C C 2 2`; `parseChildResult` creates a `ChildMatchResult`
+   with those four values, and `normalizeMatch` creates a `MatchRecord` for
+   `Cooperate`, repetition 1, ID 1, actions `C/C`, and payoffs `2/2`.
 5. The same executable is started afresh for the remaining 79 plan values. With
    the current fixed seeds, the final summaries are:
 
@@ -304,19 +306,20 @@ cabal run osgt -- baselines test/submission-validation/fixtures/accept-always-co
 | `fair` | `CC = 10` | total 20, mean 2 | total 20, mean 2 |
 | `coin_toss` | `CC = 4`, `CD = 6` | total 8, mean 0.8 | total 26, mean 2.6 |
 | `epsilon_naive_fair` | `CC = 10` | total 20, mean 2 | total 20, mean 2 |
-| `exploit` | `CC = 4`, `CD = 6` | total 8, mean 0.8 | total 26, mean 2.6 |
+| `exploit` | `CC = 2`, `CD = 8` | total 4, mean 0.4 | total 28, mean 2.8 |
 | `punish` | `CC = 10` | total 20, mean 2 | total 20, mean 2 |
 | `budget_burner` | `CD = 10` | total 0, mean 0 | total 30, mean 3 |
 
 All eight summaries have ten submission cooperations and zero defections.
 `fair`, `epsilon_naive_fair`, and `punish` also cooperate because each
-simulation either observes this bot's `C` or, at depth zero, uses the bot's
-cooperative fallback. `exploit` defects in the six matches with a positive
-sampled depth, because the submission would cooperate with `defect`; it
-cooperates in the four depth-zero matches. `budget_burner` always defects. The
-in-memory result is a `BaselineReport` with `BenchmarkOk`, eight
-`BaselineSummary` values, empty diagnostics, no failure, and `Just` 80 raw
-records. JSON encoding adds `development-v4` and the fixed settings, and
+simulation either observes this bot's `C` or stops, and a stopped simulation
+gives the cooperative fallback. `exploit` defects in the eight matches where
+its test simulation runs, because the submission would cooperate with
+`defect`; in the two matches where that simulation stops, it mirrors the
+submission and cooperates. `budget_burner` always defects. The in-memory
+result is a `BaselineReport` with `BenchmarkOk`, eight `BaselineSummary`
+values, empty diagnostics, no failure, and `Just` 80 raw records. JSON
+encoding adds `development-v5` and the fixed settings, and
 `benchmarkExitCode` returns 0.
 
 If the submission instead fails the object-code compile, the ordinary path runs

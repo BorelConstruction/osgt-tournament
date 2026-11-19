@@ -89,7 +89,7 @@ requires settling the precise interface between the repositories.
 | Area | Current commitment or remaining question |
 | --- | --- |
 | Strategy interface | What does a submission contain? How are games, opponents, simulation requests, and returned actions represented? |
-| Execution limits | We use a randomly chosen simulation-depth limit. General CPU, memory, wall-clock, and total-call limits remain open. |
+| Execution limits | Each simulate call stops at random, so repeated simulation can grow without bound; such a run fails instead of paying off. A cap on simulate calls per run is planned; CPU and memory limits remain open. |
 | Sandboxing | How is the intended access restriction enforced for submitted strategies? [AK: since bots are passed as compiled programs, this is up to the strategy-generating library.] |
 | Randomness | We provide bounded random integers to bots and make matches repeatable from private tournament seeds. We have not decided whether bots need any other random input. |
 | Tournament and feedback | Development uses a fixed set of visible baselines. The final tournament is a round-robin among the submitted strategies only, and a failed run counts as D. Held-out opponents and the final repetition count remain open. |
@@ -103,8 +103,11 @@ method as the tournament's execution semantics.
 - Submissions are compiled Haskell bots that use a small public API. A bot may
   simulate another bot, but it cannot inspect that bot's source code or private
   data.
-- Each match gives both bots the same randomly chosen simulation-depth limit.
-  The project still needs general CPU, memory, and wall-clock limits.
+- Every simulate call stops with a fixed probability, independently of every
+  other call, and then returns no answer. Simulating repeatedly therefore
+  risks a run that never finishes; in the tournament such a run times out and
+  scores as D. The project still needs a simulate-call cap and general CPU and
+  memory limits.
 - Bots may request bounded random integers. Simulations started during one bot
   run share that run's random sequence. The other bot run has a separate
   sequence.

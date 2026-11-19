@@ -10,12 +10,11 @@ import Match
   , MatchId (..)
   , MatchResult (..)
   , TournamentSeeds (..)
-  , matchBotSeed
+  , finalRunSetup
   , parseBotMasterSeedHex
   , parseDepthMasterSeedHex
   , runFinalBot
   , runMatch
-  , sampleMatchDepth
   )
 import Tournament
   ( CompletedMatch (..)
@@ -125,14 +124,13 @@ testFinalBotRunsReproduceRunMatch =
               { matchId = MatchId identifier
               , matchSimulationDepthStopProbability = 1 % 3
               }
-          depth = sampleMatchDepth seeds config
       expected <- runMatch seeds config botA botB
-      actionA <- runFinalBot depth (matchBotSeed seeds config BotA) botA botB
-      actionB <- runFinalBot depth (matchBotSeed seeds config BotB) botB botA
+      actionA <- runFinalBot (finalRunSetup seeds config BotA) botA botB
+      actionB <- runFinalBot (finalRunSetup seeds config BotB) botB botA
       assertEqual
         (label ++ " match " ++ show identifier)
-        (matchSampledSimulationDepth expected, matchActionA expected, matchActionB expected)
-        (depth, actionA, actionB)
+        (matchActionA expected, matchActionB expected)
+        (actionA, actionB)
   where
     botPairs =
       [ ("random mirror against coin", randomMirror, coin)
@@ -163,7 +161,6 @@ completed identifier strategyA strategyB outcomeA outcomeB =
           , plannedStrategyA = strategyA
           , plannedStrategyB = strategyB
           }
-    , completedSampledDepth = 0
     , completedOutcomeA = outcomeA
     , completedOutcomeB = outcomeB
     }

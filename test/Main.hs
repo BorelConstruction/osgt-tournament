@@ -3,42 +3,50 @@ module Main (main) where
 import BaselinesTests (runBaselineTests)
 import BotRandomness
   ( BotGenerator
+  , StopGenerator
+  , drawStop
   , sampleBotUniform
   , seedBotGenerator
+  , seedStopGenerator
   )
 import Control.Exception (SomeException, catch, evaluate)
-import Control.Monad (unless)
+import Control.Monad (forM, forM_, unless)
 import Data.Char (toUpper)
+import Data.List (nub, unfoldr)
 import Data.Ratio ((%))
 import Data.Word (Word64)
 import DevelopmentSuiteTests (runDevelopmentSuiteTests)
 import Game (payoff)
 import GameAPI
 import Match
-  ( MatchConfig (..)
+  ( FinalRunSetup (..)
+  , MatchConfig (..)
   , MatchId (..)
   , MatchResult (..)
   , TournamentSeeds (..)
+  , finalRunSetup
   , parseBotMasterSeedHex
   , parseDepthMasterSeedHex
   , renderBotMasterSeedHex
   , renderDepthMasterSeedHex
   , runMatch
   )
-import Randomness
-  ( sampleBernoulli
-  , sampleGeometric
-  , seedDepthGenerator
+import Simulation
+  ( BotRunResult (..)
+  , StopDecisions (..)
+  , runBot
   )
-import Simulation (runBot)
 import TournamentSeeds
   ( BotPosition (BotA, BotB)
   , botSeedBytes
   , deriveBotSeed
-  , deriveDepthSeed
+  , deriveStopSeed
   , parseBotSeedHex
+  , parseStopSeedHex
+  , stopSeedBytes
   )
 import TournamentTests (runTournamentTests)
+import UniformSampling (sampleBernoulliWith)
 
 main :: IO ()
 main = do
@@ -46,31 +54,30 @@ main = do
   runDevelopmentSuiteTests
   runTournamentTests
   testPayoffs
-  testDepthCutoff
-  testCutoffSkipsChild
+  testStoppedSimulation
+  testStoppedCallSkipsChild
   testMutualSimulation
   testCounterfactualIsSupplied
-  testCallerDepthRestoration
-  testCapturedOperationUsesCurrentDepth
+  testEveryCallTakesItsOwnStop
+  testStopDecisionsFollowCallOrder
   testSeedCodec
   testSeedDerivation
   testChaChaKnownSequence
+  testStopKnownSequence
   testUniformBounds
   testUniformRejectionSequence
   testUniformSingletonDoesNotAdvance
+  testBernoulliEndpoints
+  testBernoulliMultiWordDenominator
+  testInvalidBernoulliProbabilities
   testSeedReproducibility
   testSimulatedBotUsesSameRandomGenerator
-  testLargeDepthProbability
-  testGeometricEndpoint
-  testGeometricKnownSample
-  testInvalidGeometricParameters
   testInvalidInputs
   testFinalActionIsEvaluated
   testMatchUsesTopLevelActions
-  testMatchSamplesOneSharedDepth
-  testMatchRecordsDepth
-  testMatchUsesDepthConfiguration
-  testMatchDepthRandomnessIsIndependent
+  testMatchStopStreamsFollowIdAndPosition
+  testMatchUsesStopProbability
+  testStopsDoNotConsumeBotDraws
   testMatchReproducibility
   testMatchReportsBotFailures
   putStrLn "All core tests passed."
@@ -95,58 +102,60 @@ testPayoffs = do
   assertEqual "D/C payoff" (3, 0) (payoff D C)
   assertEqual "D/D payoff" (1, 1) (payoff D D)
 
-testDepthCutoff :: IO ()
-testDepthCutoff = do
-  cutoffAction <- runAction 0 1 BotA copySimulatedOpponent alwaysDefect
-  simulatedAction <- runAction 1 1 BotA copySimulatedOpponent alwaysDefect
-  deeperAction <- runAction 4 1 BotA copySimulatedOpponent alwaysDefect
-  assertEqual "depth-zero simulation returns Nothing" C cutoffAction
-  assertEqual "positive-depth simulation observes defection" D simulatedAction
-  assertEqual "deeper simulation observes defection" D deeperAction
+testStoppedSimulation :: IO ()
+testStoppedSimulation = do
+  stoppedAction <- runWithStops [True] copySimulatedOpponent alwaysDefect
+  simulatedAction <- runWithStops [False] copySimulatedOpponent alwaysDefect
+  assertEqual "a stopped simulation returns Nothing" C stoppedAction
+  assertEqual "a simulation that runs observes defection" D simulatedAction
 
-testCutoffSkipsChild :: IO ()
-testCutoffSkipsChild = do
-  cutoffAction <- runAction 0 1 BotA ignoreFailedChild alwaysCooperate
-  assertEqual "depth-zero cutoff does not evaluate its child" C cutoffAction
-  assertThrows "positive depth evaluates a requested child" $ do
-    _ <- runAction 1 1 BotA ignoreFailedChild alwaysCooperate
+testStoppedCallSkipsChild :: IO ()
+testStoppedCallSkipsChild = do
+  stoppedAction <- runWithStops [True] ignoreFailedChild alwaysCooperate
+  assertEqual "a stopped call does not evaluate its child" C stoppedAction
+  assertThrows "a call that runs evaluates its child" $ do
+    _ <- runWithStops [False] ignoreFailedChild alwaysCooperate
     pure ()
 
 testMutualSimulation :: IO ()
-testMutualSimulation = do
-  atZero <- runPair 0 copySimulatedOpponent copySimulatedOpponent
-  atOne <- runPair 1 copySimulatedOpponent copySimulatedOpponent
-  atFour <- runPair 4 copySimulatedOpponent copySimulatedOpponent
-  assertEqual "mutual simulation at depth zero" (C, C) atZero
-  assertEqual "mutual simulation above zero" (C, C) atOne
-  assertEqual "deeper mutual simulation" (C, C) atFour
+testMutualSimulation =
+  forM_ [[True], [False, True], [False, False, False, True]] $ \stops -> do
+    action <- runWithStops stops copySimulatedOpponent copySimulatedOpponent
+    assertEqual ("mutual simulation with stops " ++ show stops) C action
 
 testCounterfactualIsSupplied :: IO ()
 testCounterfactualIsSupplied = do
-  beforeNestedRequest <-
-    runAction 1 2 BotA counterfactualProbe alwaysCooperate
-  afterNestedRequest <-
-    runAction 2 2 BotA counterfactualProbe alwaysCooperate
-  assertEqual "nested request reaches its cutoff" D beforeNestedRequest
+  nestedStopped <-
+    runWithStops [False, True] counterfactualProbe alwaysCooperate
+  nestedRan <-
+    runWithStops [False, False] counterfactualProbe alwaysCooperate
+  assertEqual "a stopped nested simulation leaves the target cooperating" D nestedStopped
   assertEqual
     "simulation target receives the supplied counterfactual"
     C
-    afterNestedRequest
+    nestedRan
 
-testCallerDepthRestoration :: IO ()
-testCallerDepthRestoration = do
-  atZero <- runAction 0 2 BotA sequentialSimulator alwaysCooperate
-  atOne <- runAction 1 2 BotA sequentialSimulator alwaysCooperate
-  assertEqual "sequential simulations are both cut off at depth zero" D atZero
-  assertEqual "caller depth is restored after a child" C atOne
+-- | The defining difference from a depth drawn once per match: a call that
+-- stops does not stop later calls, and each call takes exactly one decision.
+testEveryCallTakesItsOwnStop :: IO ()
+testEveryCallTakesItsOwnStop = do
+  afterStop <- runWithStops [True, False] reportSecondCall alwaysCooperate
+  bothStopped <- runWithStops [True, True] reportSecondCall alwaysCooperate
+  assertEqual "a call can run after an earlier call stopped" D afterStop
+  assertEqual "the second call stops on its own decision" C bothStopped
+  result <-
+    runBot (StopDecisions [False, False, True]) zeroBotGenerator sequentialSimulator alwaysCooperate
+  assertEqual "two calls that both run" C (botRunAction result)
+  assertEqual "each call takes exactly one decision" [True] (remainingStops result)
 
-testCapturedOperationUsesCurrentDepth :: IO ()
-testCapturedOperationUsesCurrentDepth = do
-  action <- runAction 2 3 BotA contextCaptureProbe runsCounterfactual
-  assertEqual
-    "a captured operation uses the nested bot's current depth"
-    C
-    action
+-- | A simulated bot takes its decisions before its caller continues, so
+-- decisions follow the depth-first order in which calls run.
+testStopDecisionsFollowCallOrder :: IO ()
+testStopDecisionsFollowCallOrder = do
+  childStopped <- runWithStops [False, True, False] nestedOrderProbe alwaysCooperate
+  callerStopped <- runWithStops [False, False, True] nestedOrderProbe alwaysCooperate
+  assertEqual "the child takes the decision after its own call" C childStopped
+  assertEqual "the caller's next call waits for the child's decisions" D callerStopped
 
 testSeedCodec :: IO ()
 testSeedCodec = do
@@ -192,7 +201,11 @@ testSeedCodec = do
   assertLeft
     "0x-prefixed seed is rejected"
     (parseDepthMasterSeedHex ("0x" ++ drop 2 fixtureDepthSeedHex))
+  assertLeft "short stop seed is rejected" (parseStopSeedHex (take 63 fixtureDepthSeedHex))
 
+-- | Expected values were computed independently with Python's hmac and
+-- hashlib modules: HMAC-SHA256 keyed by the master seed over the label
+-- followed by the match ID as eight big-endian bytes.
 testSeedDerivation :: IO ()
 testSeedDerivation = do
   let depthMaster = tournamentDepthMasterSeed tournamentSeeds
@@ -200,6 +213,8 @@ testSeedDerivation = do
       identifier0 = MatchId 0
       identifier1 = MatchId 1
       identifierMax = MatchId (maxBound :: Word64)
+      expectedStop label encoded =
+        stopSeedBytes (expectRight label (parseStopSeedHex encoded))
       expectedBotA =
         expectRight
           "bot A derivation fixture"
@@ -209,17 +224,21 @@ testSeedDerivation = do
           "bot B derivation fixture"
           (parseBotSeedHex "966295b0233d3bb307e5efb77dee0f553765a4bb7be0e95d46010c3f68b957a5")
   assertEqual
-    "depth seed derivation for match zero"
-    14842706520885900249
-    (deriveDepthSeed depthMaster identifier0)
+    "stop seed derivation for position A in match zero"
+    (expectedStop "stop A fixture" "54bacb20a44ddef927979a5d12eef01852b945feb7272605d1fa25e3f9524e55")
+    (stopSeedBytes (deriveStopSeed depthMaster identifier0 BotA))
   assertEqual
-    "depth seed derivation for match one"
-    14473825698854523792
-    (deriveDepthSeed depthMaster identifier1)
+    "stop seed derivation for position B in match zero"
+    (expectedStop "stop B fixture" "1ecb24895ea78df9deb4f3a97a67e00e8dd0e4d7a7ce65841348078762f99745")
+    (stopSeedBytes (deriveStopSeed depthMaster identifier0 BotB))
   assertEqual
-    "depth seed derivation for maximum match identifier"
-    16722779413778666503
-    (deriveDepthSeed depthMaster identifierMax)
+    "stop seed derivation for match one"
+    (expectedStop "stop A match one fixture" "415231c02edda4627219cf1944ea4068b9df68fb4ddb5d8eda1f408caee6cb07")
+    (stopSeedBytes (deriveStopSeed depthMaster identifier1 BotA))
+  assertEqual
+    "stop seed derivation for the maximum match identifier"
+    (expectedStop "stop B maximum fixture" "1934ac4898685a1bdf3580f0d62d9a17f73348a3d8ed6fbd5a447a489960176f")
+    (stopSeedBytes (deriveStopSeed depthMaster identifierMax BotB))
   assertEqual
     "bot A uses its versioned derivation domain"
     (botSeedBytes expectedBotA)
@@ -243,6 +262,21 @@ testChaChaKnownSequence =
     , 14089430524341675398
     ]
     (sampleBotSequence 8 wordBase zeroBotGenerator)
+
+-- | Stop draws use the same keystream as bot draws. With the zero key, the
+-- words above are all accepted, so a draw at probability 1/d stops exactly
+-- when its word is divisible by d. Only a word's last decimal digit decides
+-- that for d = 5 and d = 2.
+testStopKnownSequence :: IO ()
+testStopKnownSequence = do
+  assertEqual
+    "zero-key stop draws at probability 1/5"
+    [True, False, False, True, False, False, True, False]
+    (take 8 (stopStream (1 % 5) zeroStopGenerator))
+  assertEqual
+    "zero-key stop draws at probability 1/2"
+    [True, True, True, False, False, False, True, True]
+    (take 8 (stopStream (1 % 2) zeroStopGenerator))
 
 testUniformBounds :: IO ()
 testUniformBounds =
@@ -282,19 +316,51 @@ testUniformSingletonDoesNotAdvance = do
     expectedNext
     actualNext
 
+-- | 'countingWord' returns 0, 1, 2, ... and its state counts the words used.
+testBernoulliEndpoints :: IO ()
+testBernoulliEndpoints = do
+  assertEqual
+    "probability one is true without using a word"
+    (True, 0)
+    (sampleBernoulliWith countingWord 1 0)
+  assertEqual
+    "probability zero is false without using a word"
+    (False, 0)
+    (sampleBernoulliWith countingWord 0 0)
+  assertEqual
+    "a draw at probability 1/5 compares one word's remainder with the numerator"
+    [(True, 1), (False, 2)]
+    [sampleBernoulliWith countingWord (1 % 5) 0, sampleBernoulliWith countingWord (1 % 5) 1]
+
+testBernoulliMultiWordDenominator :: IO ()
+testBernoulliMultiWordDenominator =
+  assertEqual
+    "a denominator above 2^64 uses the multi-word sampler"
+    2
+    (snd (sampleBernoulliWith countingWord (1 % 18446744073709551617) 0))
+
+testInvalidBernoulliProbabilities :: IO ()
+testInvalidBernoulliProbabilities =
+  forM_ [(-1) % 2, 3 % 2] $ \probability ->
+    assertThrows ("Bernoulli probability " ++ show probability ++ " is rejected") $ do
+      _ <- evaluate (fst (sampleBernoulliWith countingWord probability 0))
+      pure ()
+
 testSeedReproducibility :: IO ()
 testSeedReproducibility = do
   let initialGenerator = botGeneratorFor (MatchId 42) BotA
-  (firstAction, firstFinalGenerator) <-
-    runBot 0 initialGenerator oneThirdCooperator alwaysDefect
-  (secondAction, secondFinalGenerator) <-
-    runBot 0 (botGeneratorFor (MatchId 42) BotA) oneThirdCooperator alwaysDefect
-  assertEqual "same seed reproduces the bot action" firstAction secondAction
+  first <- runBot noStops initialGenerator oneThirdCooperator alwaysDefect
+  second <-
+    runBot noStops (botGeneratorFor (MatchId 42) BotA) oneThirdCooperator alwaysDefect
+  assertEqual
+    "same seed reproduces the bot action"
+    (botRunAction first)
+    (botRunAction second)
   assertEqual
     "same seed reproduces the following stream position"
-    (nextBotWord firstFinalGenerator)
-    (nextBotWord secondFinalGenerator)
-  unless (nextBotWord initialGenerator /= nextBotWord firstFinalGenerator) $
+    (nextBotWord (botRunFinalGenerator first))
+    (nextBotWord (botRunFinalGenerator second))
+  unless (nextBotWord initialGenerator /= nextBotWord (botRunFinalGenerator first)) $
     ioError (userError "a nontrivial uniform draw did not advance the generator")
 
 testSimulatedBotUsesSameRandomGenerator :: IO ()
@@ -302,70 +368,35 @@ testSimulatedBotUsesSameRandomGenerator = do
   let initialGenerator = botGeneratorFor (MatchId 42) BotA
       (_, afterFirstDraw) = sampleBotUniform 3 initialGenerator
       (_, expectedGenerator) = sampleBotUniform 3 afterFirstDraw
-  (_, actualGenerator) <-
-    runBot 1 initialGenerator simulateUniformThenDrawAgain alwaysCooperate
+  result <-
+    runBot (StopDecisions [False]) initialGenerator simulateUniformThenDrawAgain alwaysCooperate
   assertEqual
     "a simulated bot uses random values before its caller continues"
     (nextBotWord expectedGenerator)
-    (nextBotWord actualGenerator)
-
-testLargeDepthProbability :: IO ()
-testLargeDepthProbability = do
-  let initialGenerator = seedDepthGenerator 42
-      largeDenominator = 18446744073709551617
-      (result, afterLargeDraw) =
-        sampleBernoulli (1 % largeDenominator) initialGenerator
-      (_, afterFirstWord) = sampleBernoulli (1 % 3) initialGenerator
-      (_, afterSecondWord) = sampleBernoulli (1 % 3) afterFirstWord
-  assertEqual "large depth-probability draw is reproducible" False result
-  assertTrue
-    "large depth-probability denominator uses the multi-word sampler"
-    (afterSecondWord == afterLargeDraw)
-
-testGeometricEndpoint :: IO ()
-testGeometricEndpoint = do
-  let initialGenerator = seedDepthGenerator 99
-  assertTrue
-    "geometric stop probability one produces depth zero without advancing state"
-    (sampleGeometric 1 initialGenerator == (0, initialGenerator))
-
-testGeometricKnownSample :: IO ()
-testGeometricKnownSample = do
-  let initialGenerator = seedDepthGenerator 42
-      (_, afterFirstFailure) = sampleBernoulli (1 % 3) initialGenerator
-      (_, afterSecondFailure) = sampleBernoulli (1 % 3) afterFirstFailure
-      (_, afterSuccess) = sampleBernoulli (1 % 3) afterSecondFailure
-  assertTrue
-    "geometric sampling counts failures and returns the generator after success"
-    (sampleGeometric (1 % 3) initialGenerator == (2, afterSuccess))
-
-testInvalidGeometricParameters :: IO ()
-testInvalidGeometricParameters = do
-  assertGeometricThrows "zero geometric stop probability is rejected" 0
-  assertGeometricThrows "negative geometric stop probability is rejected" ((-1) % 2)
-  assertGeometricThrows "geometric stop probability above one is rejected" (3 % 2)
-  where
-    assertGeometricThrows label probability =
-      assertThrows label $ do
-        _ <- evaluate (fst (sampleGeometric probability (seedDepthGenerator 0)))
-        pure ()
+    (nextBotWord (botRunFinalGenerator result))
 
 testInvalidInputs :: IO ()
 testInvalidInputs = do
-  assertThrows "negative simulation depth is rejected" $ do
-    _ <- runBot (-1) zeroBotGenerator alwaysCooperate alwaysDefect
-    pure ()
+  forM_ [0, (-1) % 2, 3 % 2] $ \probability ->
+    assertThrows ("stop probability " ++ show probability ++ " is rejected") $ do
+      _ <-
+        runMatch
+          tournamentSeeds
+          matchConfig {matchSimulationDepthStopProbability = probability}
+          alwaysCooperate
+          alwaysDefect
+      pure ()
   assertThrows "zero uniform upper bound is rejected" $ do
-    _ <- runBot 0 zeroBotGenerator zeroBoundBot alwaysDefect
+    _ <- runBot noStops zeroBotGenerator zeroBoundBot alwaysDefect
     pure ()
   assertThrows "negative uniform upper bound is rejected" $ do
-    _ <- runBot 0 zeroBotGenerator negativeBoundBot alwaysDefect
+    _ <- runBot noStops zeroBotGenerator negativeBoundBot alwaysDefect
     pure ()
 
 testFinalActionIsEvaluated :: IO ()
 testFinalActionIsEvaluated =
   assertThrows "a failed final action is not returned as success" $ do
-    _ <- runBot 0 zeroBotGenerator invalidAction alwaysDefect
+    _ <- runBot noStops zeroBotGenerator invalidAction alwaysDefect
     pure ()
 
 testMatchUsesTopLevelActions :: IO ()
@@ -381,49 +412,53 @@ testMatchUsesTopLevelActions = do
     (0, 3)
     (matchPayoffA result, matchPayoffB result)
 
-testMatchSamplesOneSharedDepth :: IO ()
-testMatchSamplesOneSharedDepth = do
+-- | Each final bot run takes its decisions from the stop stream of its own
+-- match and position. 'firstStopReporter' reveals its run's first decision.
+testMatchStopStreamsFollowIdAndPosition :: IO ()
+testMatchStopStreamsFollowIdAndPosition = do
+  outcomes <-
+    forM [1 .. 20] $ \identifier -> do
+      let config = matchConfig {matchId = MatchId identifier}
+          expected position =
+            if firstStop (finalRunSetup tournamentSeeds config position) then C else D
+      result <- runMatch tournamentSeeds config firstStopReporter firstStopReporter
+      assertEqual
+        ("match " ++ show identifier ++ " uses each position's own stop stream")
+        (expected BotA, expected BotB)
+        (matchActionA result, matchActionB result)
+      pure (matchActionA result, matchActionB result)
+  assertTrue
+    "the two positions of a match stop independently"
+    (any (uncurry (/=)) outcomes)
+  assertTrue
+    "the first decision differs between matches"
+    (length (nub (map fst outcomes)) > 1)
+  where
+    firstStop setup =
+      case stopStream (setupStopProbability setup) (seedStopGenerator (setupStopSeed setup)) of
+        decision : _ -> decision
+        [] -> error "a stop stream is infinite"
+
+testMatchUsesStopProbability :: IO ()
+testMatchUsesStopProbability = do
   result <-
-    runMatch tournamentSeeds matchConfig counterfactualProbe counterfactualProbe
+    runMatch
+      tournamentSeeds
+      matchConfig {matchSimulationDepthStopProbability = 1}
+      firstStopReporter
+      firstStopReporter
   assertEqual
-    "both final bot runs use the match's single sampled depth"
-    (matchActionA result)
-    (matchActionB result)
+    "with stop probability one every simulate call stops"
+    (C, C)
+    (matchActionA result, matchActionB result)
 
-testMatchRecordsDepth :: IO ()
-testMatchRecordsDepth = do
-  result <- runMatch tournamentSeeds matchConfig alwaysCooperate alwaysDefect
-  let expectedDepth = expectedDepthFor matchConfig
-  assertEqual
-    "match records its sampled simulation depth"
-    expectedDepth
-    (matchSampledSimulationDepth result)
-
-testMatchUsesDepthConfiguration :: IO ()
-testMatchUsesDepthConfiguration = do
-  let immediateConfig =
-        matchConfig {matchSimulationDepthStopProbability = 1}
-      nextMatchConfig = matchConfig {matchId = MatchId 2}
-  stoppedImmediately <-
-    runMatch tournamentSeeds immediateConfig alwaysCooperate alwaysDefect
-  nextMatch <-
-    runMatch tournamentSeeds nextMatchConfig alwaysCooperate alwaysDefect
-  assertEqual
-    "match uses its configured depth stop probability"
-    0
-    (matchSampledSimulationDepth stoppedImmediately)
-  assertEqual
-    "match uses its ID to calculate the depth seed"
-    (expectedDepthFor nextMatchConfig)
-    (matchSampledSimulationDepth nextMatch)
-
-testMatchDepthRandomnessIsIndependent :: IO ()
-testMatchDepthRandomnessIsIndependent = do
+testStopsDoNotConsumeBotDraws :: IO ()
+testStopsDoNotConsumeBotDraws = do
   let expectedA = expectedHalfAction (matchId matchConfig) BotA
       expectedB = expectedHalfAction (matchId matchConfig) BotB
-  result <- runMatch tournamentSeeds matchConfig halfCooperator halfCooperator
+  result <- runMatch tournamentSeeds matchConfig simulateThenHalf simulateThenHalf
   assertEqual
-    "depth sampling does not consume either bot's random stream"
+    "stop decisions do not consume either bot's random stream"
     (expectedA, expectedB)
     (matchActionA result, matchActionB result)
 
@@ -475,19 +510,6 @@ matchConfig =
     , matchSimulationDepthStopProbability = 1 % 3
     }
 
-expectedDepthFor :: MatchConfig -> Integer
-expectedDepthFor config =
-  fst
-    ( sampleGeometric
-        (matchSimulationDepthStopProbability config)
-        ( seedDepthGenerator
-            ( deriveDepthSeed
-                (tournamentDepthMasterSeed tournamentSeeds)
-                (matchId config)
-            )
-        )
-    )
-
 expectedHalfAction :: MatchId -> BotPosition -> Action
 expectedHalfAction identifier position =
   let (choice, _) = sampleBotUniform 2 (botGeneratorFor identifier position)
@@ -501,6 +523,27 @@ sequentialSimulator = bot $ \_ -> do
     then pure C
     else pure D
 
+-- | Ignore the first call's result and report whether the second ran.
+reportSecondCall :: Bot
+reportSecondCall = bot $ \_ -> do
+  _ <- simulate alwaysCooperate alwaysCooperate
+  secondResult <- simulate alwaysDefect alwaysCooperate
+  pure (if secondResult == Just D then D else C)
+
+-- | Cooperate exactly when this bot's first simulate call stops.
+firstStopReporter :: Bot
+firstStopReporter = bot $ \_ -> do
+  result <- simulate alwaysCooperate alwaysCooperate
+  pure (if result == Nothing then C else D)
+
+-- | Simulate 'firstStopReporter', then make a second call. The result is C
+-- only when the reporter's call stops and both of this bot's calls run.
+nestedOrderProbe :: Bot
+nestedOrderProbe = bot $ \_ -> do
+  reported <- simulate firstStopReporter alwaysCooperate
+  second <- simulate alwaysCooperate alwaysCooperate
+  pure (if reported == Just C && second == Just C then C else D)
+
 counterfactualProbe :: Bot
 counterfactualProbe = bot $ \_ -> do
   result <- simulate counterfactualSensitiveTarget alwaysDefect
@@ -513,32 +556,14 @@ counterfactualSensitiveTarget = bot $ \opponent -> do
     Nothing -> pure C
     Just action -> pure action
 
-contextCaptureProbe :: Bot
-contextCaptureProbe = bot $ \opponent -> do
-  let capturedOperation :: StrategyM (Maybe Action)
-      capturedOperation = simulate alwaysDefect alwaysCooperate
-      counterfactual = bot $ \_ -> do
-        nestedResult <- capturedOperation
-        pure $ case nestedResult of
-          Nothing -> C
-          Just _ -> D
-  observed <- simulate opponent counterfactual
-  pure (if observed == Just C then C else D)
-
-runsCounterfactual :: Bot
-runsCounterfactual = bot $ \counterfactual -> do
-  observed <- simulate counterfactual alwaysCooperate
-  case observed of
-    Nothing -> pure D
-    Just action -> pure action
-
 oneThirdCooperator :: Bot
 oneThirdCooperator = bot $ \_ -> do
   choice <- uniform 3
   pure (if choice == 0 then C else D)
 
-halfCooperator :: Bot
-halfCooperator = bot $ \_ -> do
+simulateThenHalf :: Bot
+simulateThenHalf = bot $ \_ -> do
+  _ <- simulate alwaysCooperate alwaysCooperate
   choice <- uniform 2
   pure (if choice == 0 then C else D)
 
@@ -571,27 +596,30 @@ simulateThenCooperate = bot $ \_ -> do
   _ <- simulate alwaysDefect alwaysCooperate
   pure C
 
-runAction
-  :: Integer
-  -> Word64
-  -> BotPosition
-  -> Bot
-  -> Bot
-  -> IO Action
-runAction depth identifier position target opponent = do
-  (action, _) <-
+-- | Run a bot with scripted stop decisions and a fixed bot generator.
+runWithStops :: [Bool] -> Bot -> Bot -> IO Action
+runWithStops stops target opponent = do
+  result <-
     runBot
-      depth
-      (botGeneratorFor (MatchId identifier) position)
+      (StopDecisions stops)
+      (botGeneratorFor (MatchId 10) BotA)
       target
       opponent
-  pure action
+  pure (botRunAction result)
 
-runPair :: Integer -> Bot -> Bot -> IO (Action, Action)
-runPair depth leftBot rightBot = do
-  leftAction <- runAction depth 10 BotA leftBot rightBot
-  rightAction <- runAction depth 10 BotB rightBot leftBot
-  pure (leftAction, rightAction)
+noStops :: StopDecisions
+noStops = StopDecisions []
+
+remainingStops :: BotRunResult -> [Bool]
+remainingStops result =
+  case botRunRemainingStops result of
+    StopDecisions stops -> stops
+
+stopStream :: Rational -> StopGenerator -> [Bool]
+stopStream probability = unfoldr (Just . drawStop probability)
+
+countingWord :: Word64 -> (Word64, Word64)
+countingWord state = (state, state + 1)
 
 botGeneratorFor :: MatchId -> BotPosition -> BotGenerator
 botGeneratorFor identifier position =
@@ -608,6 +636,14 @@ zeroBotGenerator =
     ( expectRight
         "zero bot seed fixture"
         (parseBotSeedHex (replicate 64 '0'))
+    )
+
+zeroStopGenerator :: StopGenerator
+zeroStopGenerator =
+  seedStopGenerator
+    ( expectRight
+        "zero stop seed fixture"
+        (parseStopSeedHex (replicate 64 '0'))
     )
 
 nextBotWord :: BotGenerator -> Integer

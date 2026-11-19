@@ -3,7 +3,10 @@
 -- configuration order, to 'runTournamentChild'. Each child process performs
 -- exactly one final bot run, so a crash or timeout belongs to one run, and the
 -- other run of the same match still produces its action.
-module TournamentChild (runTournamentChild) where
+module TournamentChild
+  ( runTournamentChild
+  , renderRunRequest
+  ) where
 
 import Control.Exception
   ( IOException
@@ -13,30 +16,37 @@ import Control.Exception
   , try
   )
 import Data.Char (isControl)
+import Data.Ratio (denominator, numerator, (%))
 import Game (Action (C, D))
-import Match (BotSeed, runFinalBot)
+import Match (FinalRunSetup (..), runFinalBot)
 import Strategy (Bot)
 import System.IO (hFlush, hSetEncoding, stdout, utf8)
 import Text.Read (readMaybe)
-import TournamentSeeds (parseBotSeedHex)
+import TournamentSeeds
+  ( parseBotSeedHex
+  , parseStopSeedHex
+  , renderBotSeedHex
+  , renderStopSeedHex
+  )
 
 data RunRequest = RunRequest
   { requestActingBot :: !Int
   , requestOpponentBot :: !Int
-  , requestSampledDepth :: !Integer
-  , requestBotSeed :: !BotSeed
+  , requestSetup :: !FinalRunSetup
   }
 
 -- | Read one request line from standard input and print exactly one response
 -- line to standard output.
 --
--- Request: @OSGT_RUN_REQUEST_V1 ACTING OPPONENT DEPTH BOT-SEED@, where ACTING
--- and OPPONENT are zero-based positions in the participant list, DEPTH is the
--- match's sampled simulation depth, and BOT-SEED is the acting position's
--- derived seed as 64 hexadecimal characters. The parent derives DEPTH and
--- BOT-SEED from the secret master seeds, so this process never holds a master
--- seed. Using standard input keeps the bot seed out of the process's argument list
--- (which can be read by other programs).
+-- Request: @OSGT_RUN_REQUEST_V2 ACTING OPPONENT STOP-NUMERATOR
+-- STOP-DENOMINATOR STOP-SEED BOT-SEED@ on one line, as 'renderRunRequest'
+-- writes it. ACTING and OPPONENT are zero-based positions in the participant
+-- list. STOP-NUMERATOR and STOP-DENOMINATOR give the probability that each
+-- simulate call stops. STOP-SEED and BOT-SEED are the acting position's
+-- derived seeds, as 64 hexadecimal characters each. The parent derives both
+-- seeds from the secret master seeds, so this process never holds a master
+-- seed. Using standard input keeps the seeds out of the process's argument
+-- list (which can be read by other programs).
 --
 -- Response: @OSGT_RUN_V1 ok C@ or @OSGT_RUN_V1 ok D@ for a returned action;
 -- @OSGT_RUN_V1 error MESSAGE@ when bot code threw an exception; and
@@ -60,30 +70,55 @@ runTournamentChild participants = do
   putStrLn response
   hFlush stdout
 
+-- | Write the request for one final bot run, without the line ending. The
+-- result contains the run's secret seeds; send it only to the child process.
+renderRunRequest :: Int -> Int -> FinalRunSetup -> String
+renderRunRequest acting opponent setup =
+  unwords
+    [ requestTag
+    , show acting
+    , show opponent
+    , show (numerator (setupStopProbability setup))
+    , show (denominator (setupStopProbability setup))
+    , renderStopSeedHex (setupStopSeed setup)
+    , renderBotSeedHex (setupBotSeed setup)
+    ]
+
+requestTag :: String
+requestTag = "OSGT_RUN_REQUEST_V2"
+
 parseRequest :: Int -> String -> Either String RunRequest
 parseRequest participantCount line =
   case words line of
-    ["OSGT_RUN_REQUEST_V1", actingText, opponentText, depthText, seedText] -> do
-      acting <- parseIndex "acting bot" actingText
-      opponent <- parseIndex "opponent" opponentText
-      depth <-
-        case readMaybe depthText of
-          Just value | value >= 0 -> Right value
-          _ -> Left "invalid simulation depth"
-      seed <- parseBotSeedHex seedText
-      pure
-        RunRequest
-          { requestActingBot = acting
-          , requestOpponentBot = opponent
-          , requestSampledDepth = depth
-          , requestBotSeed = seed
-          }
+    [tag, actingText, opponentText, numeratorText, denominatorText, stopSeedText, botSeedText]
+      | tag == requestTag -> do
+          acting <- parseIndex "acting bot" actingText
+          opponent <- parseIndex "opponent" opponentText
+          probability <- parseStopProbability numeratorText denominatorText
+          stopSeed <- parseStopSeedHex stopSeedText
+          botSeed <- parseBotSeedHex botSeedText
+          pure
+            RunRequest
+              { requestActingBot = acting
+              , requestOpponentBot = opponent
+              , requestSetup =
+                  FinalRunSetup
+                    { setupStopProbability = probability
+                    , setupStopSeed = stopSeed
+                    , setupBotSeed = botSeed
+                    }
+              }
     _ -> Left "malformed request"
   where
     parseIndex label text =
       case readMaybe text of
         Just index | index >= 0 && index < participantCount -> Right index
         _ -> Left ("invalid " ++ label ++ " position")
+    parseStopProbability numeratorText denominatorText =
+      case (readMaybe numeratorText, readMaybe denominatorText) of
+        (Just top, Just bottom)
+          | top > 0 && top <= (bottom :: Integer) -> Right (top % bottom)
+        _ -> Left "invalid stop probability"
 
 -- | Run the requested bot and describe the outcome. Any exception raised while
 -- the bot chooses its action, including one raised by a bot it simulates,
@@ -94,8 +129,7 @@ performRun participants request = do
   outcome <-
     try
       ( runFinalBot
-          (requestSampledDepth request)
-          (requestBotSeed request)
+          (requestSetup request)
           (participants !! requestActingBot request)
           (participants !! requestOpponentBot request)
       )

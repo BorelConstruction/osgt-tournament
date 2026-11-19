@@ -73,7 +73,6 @@ data MatchRecord = MatchRecord
   { recordBaseline :: !BaselineName
   , recordRepetition :: !Int
   , recordMatchId :: !MatchId
-  , recordSampledDepth :: !Integer
   , recordSubmissionAction :: !Action
   , recordBaselineAction :: !Action
   , recordSubmissionPayoff :: !Int
@@ -115,8 +114,7 @@ data BaselineReport = BaselineReport
   }
 
 data ChildMatchResult = ChildMatchResult
-  { childSampledDepth :: !Integer
-  , childActionA :: !Action
+  { childActionA :: !Action
   , childActionB :: !Action
   , childPayoffA :: !Int
   , childPayoffB :: !Int
@@ -403,23 +401,21 @@ runnerArguments DevelopmentMatch {developmentMatchBaseline, developmentMatchId =
   , show identifier
   ]
 
--- | Decode the child runner's fixed, versioned six-field protocol. Reject
+-- | Decode the child runner's fixed, versioned five-field protocol. Reject
 -- truncated or malformed output instead of inventing an action or payoff.
 parseChildResult :: CapturedOutput -> Either String ChildMatchResult
 parseChildResult CapturedOutput {capturedBytes, capturedWasTruncated}
   | capturedWasTruncated = Left "baseline runner output exceeded 1 MiB"
   | otherwise =
       case words (BS8.unpack capturedBytes) of
-        ["OSGT_MATCH_V1", depthText, actionAText, actionBText, payoffAText, payoffBText] -> do
-          depth <- readField "sampled depth" depthText
+        ["OSGT_MATCH_V2", actionAText, actionBText, payoffAText, payoffBText] -> do
           actionA <- parseAction actionAText
           actionB <- parseAction actionBText
           payoffA <- readField "payoff A" payoffAText
           payoffB <- readField "payoff B" payoffBText
           pure
             ChildMatchResult
-              { childSampledDepth = depth
-              , childActionA = actionA
+              { childActionA = actionA
               , childActionB = actionB
               , childPayoffA = payoffA
               , childPayoffB = payoffB
@@ -440,12 +436,11 @@ parseAction _ = Left "baseline runner returned an invalid action"
 -- | The development suite always runs the submission as player A. Rename the
 -- positional child fields here so reports use semantic participant roles.
 normalizeMatch :: DevelopmentMatch -> ChildMatchResult -> MatchRecord
-normalizeMatch DevelopmentMatch {developmentMatchBaseline, developmentMatchRepetition, developmentMatchId} ChildMatchResult {childSampledDepth, childActionA, childActionB, childPayoffA, childPayoffB} =
+normalizeMatch DevelopmentMatch {developmentMatchBaseline, developmentMatchRepetition, developmentMatchId} ChildMatchResult {childActionA, childActionB, childPayoffA, childPayoffB} =
   MatchRecord
     { recordBaseline = developmentMatchBaseline
     , recordRepetition = developmentMatchRepetition
     , recordMatchId = developmentMatchId
-    , recordSampledDepth = childSampledDepth
     , recordSubmissionAction = childActionA
     , recordBaselineAction = childActionB
     , recordSubmissionPayoff = childPayoffA
@@ -614,12 +609,11 @@ instance ToJSON FailureContext where
       )
 
 instance ToJSON MatchRecord where
-  toJSON MatchRecord {recordBaseline, recordRepetition, recordMatchId = MatchId identifier, recordSampledDepth, recordSubmissionAction, recordBaselineAction, recordSubmissionPayoff, recordBaselinePayoff} =
+  toJSON MatchRecord {recordBaseline, recordRepetition, recordMatchId = MatchId identifier, recordSubmissionAction, recordBaselineAction, recordSubmissionPayoff, recordBaselinePayoff} =
     object
       [ "baseline" .= baselineNameText recordBaseline
       , "repetition" .= recordRepetition
       , "match_id" .= identifier
-      , "sampled_simulation_depth" .= recordSampledDepth
       , "submission_action" .= actionText recordSubmissionAction
       , "baseline_action" .= actionText recordBaselineAction
       , "submission_payoff" .= recordSubmissionPayoff

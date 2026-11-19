@@ -18,11 +18,15 @@ data Bot = HiddenBot (Bot -> StrategyM Action)
 -- runtime. Its constructor is not available through the submission API.
 newtype StrategyM a = HiddenM (Env -> IO a)
 
--- | Information available while one bot call runs. All calls to 'uniform' update the
--- same random generator, including calls made inside nested simulations.
+-- | The operations available while one final bot run executes. The runner
+-- creates them once per run, and every nested simulation in the run shares
+-- them: all calls to 'uniform' update the same random generator, and every
+-- 'simulate' call, at any nesting level, takes the run's next stop decision.
 data Env = Env
-  { remainingSimulationDepth :: !Integer
-  , runUniformOperation :: Integer -> IO Integer
+  { runUniformOperation :: Integer -> IO Integer
+  , -- | Called once at the start of every 'simulate' call. 'True' means the
+    -- call stops: it returns 'Nothing' without running its child.
+    drawSimulationStop :: IO Bool
   }
 
 instance Functor StrategyM where

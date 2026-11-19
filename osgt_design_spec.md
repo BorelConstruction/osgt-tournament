@@ -106,10 +106,10 @@ cabal run osgt -- tournament <config-file> --seeds-file <path> --output-dir <dir
 The first two support strategy development; Section 31 describes the
 tournament command.
 
-The public match settings contain a `MatchId` and the simulation-depth stop
+The public match settings contain a `MatchId` and the simulation stop
 probability. We pass the two secret tournament seeds to the match runner
 separately. Section 17 explains how the runner uses the seeds and ID to create
-the depth, bot A, and bot B random values. Commands should return structured
+each position's stop decisions and bot random values. Commands should return structured
 output, preferably JSON, without putting secret seeds in normal results.
 
 The repository is developed and tested on Linux in the container defined in
@@ -289,48 +289,81 @@ Disadvantage:
 
 - may restrict strategically relevant constructions.
 
-### 8.5 Selected initial policy: choose one random depth
+### 8.5 Selected policy: a random stop at every simulate call
 
-Before it runs either bot, `runMatch` chooses one maximum simulation depth `D`.
-We set an exact `Rational` stop probability `p`, where `0 < p <= 1`. The runner
-reports an error for any other value. The probability of choosing each depth is
+Adopted 2026-11-18. It replaces the single random depth per match used up to
+`development-v4` (randomness format v1), and it is policy 8.3, probabilistic
+refusal, applied to every call.
+
+We set an exact `Rational` stop probability `p`, where `0 < p <= 1`; the
+runner reports an error for any other value. Every `simulate` call first takes
+the next stop decision of its final bot run. With probability `p` the call
+stops: it returns `Nothing` without running its target. Otherwise the target
+runs, and its own calls take later decisions. Decisions are independent of one
+another, and calls take them in the order in which they run. That order is
+depth-first, because a simulated bot finishes before its caller continues.
+
+A single chain of nested simulations therefore has the same length
+distribution as the old per-match depth:
 
 ```text
-P(D = k) = p * (1 - p)^k, for k = 0, 1, 2, ...
+P(k calls of the chain run before one stops) = p * (1 - p)^k, for k = 0, 1, 2, ...
 ```
 
-The runner stores `D` as an `Integer` and
-does not impose a numeric maximum. It gives the same `D` to both top-level bot
-runs.
+Repeated calls, however, no longer share a limit. Under the old policy, every
+call at one nesting level saw the same remaining depth, so a bot that
+simulated k times per call made at most k^D calls and rarely ran out of time.
+Now each call decides on its own, so such a bot is a branching process.
+Against a copy of itself it never finishes with positive probability whenever
+k(1 − p) > 1, for example with probability 15/16 for k = 2 and p = 1/5. A run
+that never finishes fails, and a failed tournament run scores as `D`, so
+repeated simulation is a risk rather than free extra information. This is the
+deterrent the project specification relies on ("to disincentivise repeated
+simulations, we treat timeouts as defection"); under the old policy it barely
+acted. The previous policy is recorded here only for history.
 
-The runner chooses `D` once. It does not make a new random decision for each
-simulation.  The depth does
-not count the total number of simulation calls.
+Because `p` now also decides which repetition patterns explode, a tournament
+`p` that differs from the development `p` changes which strategies blow up,
+not only how deep simulations go. For example, a bot that simulates twice per
+call explodes against a single-simulating mirror bot when 2(1 − p)^2 > 1:
+true at `p = 1/5`, false at `p = 1/3`.
 
-The runner uses SplitMix64 only to choose depth. Bot A and bot B use separate
-ChaCha20 generators. The runner calculates all three starting values from the
-two master seeds and the public `MatchId`. Callers do not pass a separate raw
-seed for each match. `MatchResult` records the chosen depth, actions, and
-payoffs.
-The tournament log writes the config's ID beside the result. Neither value
-contains a secret seed or bot key.
+A bot observes a stop decision only as the `Nothing` it receives. The
+decisions come from a ChaCha20 keystream (Section 17.3), so a bot cannot
+predict later decisions from earlier ones and cannot time its calls to avoid
+stops. The SplitMix64 generator of the old policy was not meant to resist
+that, and under per-call stops a bot observes many decisions. There is no
+remaining depth, so the API has none to expose.
 
-The stop probability and match ID are public match settings. The runner receives
-the two master seeds separately and never gives them to submitted strategies.
-Using the same masters, match ID, settings, strategies, and software produces
-the same depth and bot behavior. The project still needs general CPU, memory,
-and elapsed-time limits.
+The stop probability and match ID are public match settings. The runner
+receives the two master seeds separately and never gives them to submitted
+strategies. Using the same masters, match ID, settings, strategies, and
+software produces the same stop decisions and bot behavior. `MatchResult`
+records the actions and payoffs.
+
+**Planned next: counting simulate calls.** Because repeated simulation can now
+run without bound, the runner will count every `simulate` call of a final bot
+run, including calls that stop, and end the run once the count passes a
+hidden cap. That ending is a failure of its own kind, scored like a timeout.
+The wall-clock limit stays as a backstop for long computations that make no
+calls. A count is deterministic where a clock is not, so a blow-up is
+classified the same way on every machine, and it is caught quickly instead of
+costing the whole time limit. The code is arranged for this: `runBot` creates
+the per-run state behind `simulate` (the shared stop decisions and bot
+generator) once per run, which is where the counter goes. `FinalRunSetup`,
+which the tournament parent sends to each child, is where the cap goes. The
+project still needs general CPU and memory limits.
 
 ## 9. Development Baselines
 
-Development baseline set `development-v4` is fixed and visible. It contains
+Development baseline set `development-v5` is fixed and visible. It contains
 the baseline strategies in the project specification's table:
 
 | Public name | Specification name | Behavior |
 | --- | --- | --- |
 | `cooperate` | CooperateBot | Always return `C`. |
 | `defect` | DefectBot | Always return `D`. |
-| `fair` | FaitBot | Simulate the opponent against `fair`; copy `Just action` and return `C` for `Nothing`. |
+| `fair` | MirrorBot | Simulate the opponent against `fair`; copy `Just action` and return `C` for `Nothing`. |
 | `coin_toss` | RandomBot | Use `uniform 2`; return `C` for zero and `D` for one. |
 | `epsilon_naive_fair` | ε-naive FairBot | Use `uniform 10`; return `C` for zero. Otherwise simulate the opponent against `epsilon_naive_fair`; copy `Just action` and return `C` for `Nothing`. |
 | `exploit` | ExploitBot | Simulate the opponent against `defect`; return `D` for `Just C`. Otherwise simulate the opponent against `exploit`; copy `Just action` and return `C` for `Nothing`. |
@@ -340,17 +373,17 @@ the baseline strategies in the project specification's table:
 The following choices interpret the project specification's table:
 
 - `fair` and `coin_toss` keep their version 2 public names. Their behavior
-  already matched the FaitBot and RandomBot rows, and keeping the names
+  already matched the MirrorBot and RandomBot rows, and keeping the names
   preserves the existing registry entries.
 - The table's ε-grounded FairBot is named ε-naive FairBot here, with
   ε = 1/10. In Oesterheld's ε-grounded FairBot, ε makes mutual simulation
-  terminate. The sampled depth limit already does that here, so ε only adds
+  terminate. The runner's stop decisions already do that here, so ε only adds
   unconditional cooperation. The bot always cooperates with a copy of itself:
-  each level either cooperates directly or copies a level that does, and the
-  cutoff cooperates. At positive depth it defects against `defect` with
-  probability 1 − ε. At depth zero it cooperates. With `p = 1/5`, it therefore
-  cooperates with `defect` in a match with probability
-  ε + (1 − ε)/5 = 7/25.
+  each level either cooperates directly or copies a level that does, and a
+  stopped simulation cooperates. Against `defect`, unless ε fires, it
+  simulates `defect`; it then defects if the simulation runs and cooperates if
+  it stops. With `p = 1/5`, it therefore cooperates with `defect` in a match
+  with probability ε + (1 − ε)/5 = 7/25.
 - The table's text for ExploitBot and PunisherBot was swapped so that each
   name fits its behavior. As written, ExploitBot defected against opponents
   that defect on CooperateBot, and PunisherBot defected against opponents that
@@ -359,21 +392,24 @@ The following choices interpret the project specification's table:
   not specify PunisherBot's other branch. Both bots mirror otherwise.
 - "Mirror" always means simulating the opponent against the acting bot itself,
   as `fair` does, and copying the result.
-- The budget that BudgetBurner spends is the sampled depth limit. Repeated
-  simulations at one level do not use it up, because each caller keeps its own
-  depth. Only nested simulations do. A simulation of the opponent would nest
-  only as deeply as the opponent chooses. `budget_burner` therefore simulates
-  itself, so that every match reaches the full depth with one call per level.
-  It never runs the opponent's code. Under the depth limit, it cannot reduce
-  an opponent's depth; it only costs time that grows linearly with the depth.
-  A future fuel or time budget would change its effect.
+- `budget_burner` simulates itself against the opponent, one call per level,
+  until a call stops, and never runs the opponent's code. Through version 4
+  this spent the whole of the match's sampled depth, the budget its name
+  refers to. With a stop at every call there is no such budget: its chain
+  ends like any other one-call-per-level chain, after (1 − p)/p calls that run
+  on average. What BudgetBurner should test under per-call stops is an open
+  decision. One option is to simulate itself twice per call, so that its own
+  run and every run that simulates it usually never finish.
 - Every simulating baseline returns `C` when a simulation returns `Nothing`,
-  as `fair` already did. As a result, a depth-zero copy of any simulating
-  baseline cooperates with `defect` and looks exploitable. `exploit` therefore
-  defects against every baseline at depth one and against itself at every
-  positive depth. `exploit` and `fair` alternate by depth parity: at odd depths
-  `exploit` defects and `fair` cooperates, and at even positive depths the
-  roles reverse. The core tests record these outcomes.
+  as `fair` already did. A copy of a simulating baseline whose call stops
+  therefore cooperates with `defect` and looks exploitable, so `exploit`
+  defects whenever its test simulation reaches such a copy. Version 4's
+  depth-parity pattern between `exploit` and `fair` no longer exists; outcomes
+  depend on where the individual calls stop. The core tests compare every
+  pairing with a pure reference model over scripted and random stop sequences.
+  They also check the outcomes that no stop sequence can change: the constant
+  bots, and mutual cooperation among `fair`, `epsilon_naive_fair`, `punish`,
+  and `cooperate`.
 
 These descriptive public names are deliberate development feedback. Hiding
 their meaning behind neutral IDs would make this suite less useful for strategy
@@ -399,8 +435,10 @@ appends four baselines, extending the schedule to 80 matches. Match IDs 1--40
 and their samples are unchanged. Version 4 changes the depth stop probability
 from 1/3 to 1/5, so the expected sampled depth rises from 2 to 4. The schedule,
 seeds, and match IDs are unchanged, but the sampled depths, and therefore the
-results, differ from version 3. The suite uses `p = 1/5` and permanent
-match-ID blocks:
+results, differ from version 3. Version 5 replaces the sampled depth with a
+stop decision at every simulate call (Section 8.5) and keeps the schedule,
+seeds, match IDs, and `p`; its results differ from version 4. The suite uses
+`p = 1/5` and permanent match-ID blocks:
 
 | Baseline | Match IDs |
 | --- | ---: |
@@ -578,7 +616,7 @@ eight):
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v4",
+  "baseline_set": "development-v5",
   "settings": {
     "repetitions_per_baseline": 10,
     "simulation_depth_stop_probability": "1/5"
@@ -599,11 +637,11 @@ eight):
 
 Joint-action keys are always ordered submission/baseline. Once match execution
 begins, `--include-matches` adds a top-level `matches` array; each completed
-record contains `baseline`, `repetition`, `match_id`,
-`sampled_simulation_depth`, `submission_action`, `baseline_action`,
-`submission_payoff`, and `baseline_payoff`. Failures during preflight,
-submission compilation, or runner construction omit the field even
-when the option was supplied. This option is for researcher debugging and
+record contains `baseline`, `repetition`, `match_id`, `submission_action`,
+`baseline_action`, `submission_payoff`, and `baseline_payoff`. Version 5
+removed `sampled_simulation_depth`, because a match no longer has one depth.
+Failures during preflight, submission compilation, or runner construction omit
+the field even when the option was supplied. This option is for researcher debugging and
 archival use. Simulation-call counts and runtime telemetry are not part of this
 milestone.
 
@@ -615,7 +653,7 @@ maps a failed compilation or execution to an action or payoff. Success exits 0,
 a submission compile error exits 1, and all other failures exit 2.
 
 Do not return opponent source code or private held-out or tournament seeds,
-depth seeds, or bot keys. The two development master seeds are an intentional
+stop seeds, or bot keys. The two development master seeds are an intentional
 exception: they are public constants documented in Section 9.
 
 ## 16. Run Budgets
@@ -642,7 +680,8 @@ Log all actual usage.
 
 We use two separate secret values for one tournament:
 
-- a 256-bit depth master seed, which controls the maximum simulation depths;
+- a 256-bit depth master seed, which controls where simulations stop
+  (Section 8.5);
 - a 256-bit bot master seed, which controls the random values given to bots.
 
 The master-seed types do not implement Haskell's `Show` class, so ordinary
@@ -669,7 +708,7 @@ secure.
 
 ### 17.2 How we calculate values for one match
 
-The runner uses HMAC-SHA256 three times for each match. Each calculation uses
+The runner uses HMAC-SHA256 four times for each match. Each calculation uses
 the appropriate master seed as the HMAC key. The HMAC input contains one of the
 following exact ASCII labels, immediately followed by the `MatchId` written as
 eight bytes. The first byte holds the most significant part of the ID. People
@@ -677,11 +716,16 @@ also call this big-endian byte order.
 
 | Purpose | Master | Label | How the runner uses the result |
 | --- | --- | --- | --- |
-| Depth | Depth master | `osgt/depth/v1` | First eight bytes decoded big-endian as the SplitMix64 seed |
+| Stops A | Depth master | `osgt/stop-a/v1` | All 32 bytes used as the ChaCha20 key |
+| Stops B | Depth master | `osgt/stop-b/v1` | All 32 bytes used as the ChaCha20 key |
 | Bot A | Bot master | `osgt/bot-a/v1` | All 32 bytes used as the ChaCha20 key |
 | Bot B | Bot master | `osgt/bot-b/v1` | All 32 bytes used as the ChaCha20 key |
 
-The different labels ensure that the three calculations have different inputs.
+This is randomness format `v2`. Format `v1` had one Depth row instead of the
+two Stops rows: label `osgt/depth/v1`, whose first eight bytes seeded the
+SplitMix64 generator that chose the match's single depth.
+
+The different labels ensure that the four calculations have different inputs.
 Keep these exact labels and byte rules unchanged for old matches
 to produce the same results. If we change a label, the ID encoding, the way we
 read the HMAC result, or a random-number algorithm, we must use a new randomness
@@ -689,17 +733,20 @@ version and clearly record the change.
 
 ### 17.3 How the runner uses the random values
 
-The runner uses SplitMix64 only to choose the maximum simulation depth. Bots
-cannot see this generator. The runner uses ChaCha20 for values requested by
-bots. It uses 20 rounds, a 256-bit key, an eight-byte all-zero nonce, and counter
-zero. Each match and bot position gets a different secret key, so every
-generator can safely use the same nonce. The runner reads ChaCha output as
-big-endian 64-bit words and passes those words to the exact sampler described in
-Section 7.1.
+Each final bot run has two ChaCha20 streams: its stop decisions and the values
+its bots request. Both use 20 rounds, a 256-bit key, an eight-byte all-zero
+nonce, and counter zero. Each match, position, and stream gets a different
+secret key, so every generator can safely use the same nonce. The runner reads
+ChaCha output as big-endian 64-bit words. For values requested by bots, it
+passes those words to the exact sampler described in Section 7.1. For a stop
+decision with probability `p = n/d`, it draws a uniform integer below `d` with
+the same sampler and stops when that integer is below `n`; `p = 1` stops
+without using a word. Bots see a stop decision only as the `Nothing` it
+produces.
 
-During one final bot run, the caller and every bot that it simulates use the
-same sequence of random values. They consume values in the order in which the
-code runs.
+During one final bot run, the caller and every bot that it simulates take stop
+decisions from the run's one stop stream, and they use the same sequence of
+random values. They consume both in the order in which the code runs.
 When a simulated bot finishes, the caller continues after all values that the
 simulated bot consumed. Adding, removing, or moving a simulation can therefore
 change later values received by the caller.
@@ -746,7 +793,7 @@ Save the following non-secret information with the experiment:
 - model seed if supported;
 - experiment seed, subject to its own secrecy policy;
 - public match ID and match-list version;
-- simulation-depth stop probability and sampled maximum depth;
+- simulation stop probability;
 - prompt version;
 - scaffold version;
 - baseline-set version;
@@ -756,10 +803,10 @@ Save the following non-secret information with the experiment:
 - git commit hashes for both repositories.
 
 The private archive also contains the two master seeds. `MatchResult` contains
-the sampled depth, actions, and payoffs. The tournament log stores the public
-match ID beside that result. Neither contains a master seed, depth seed, or bot
-key. If we use the same archive, match-list entry, strategies, settings, and
-software versions, we get the same sampled depth and bot behavior.
+the actions and payoffs. The tournament log stores the public match ID beside
+that result. Neither contains a master seed, stop seed, or bot key. If we use
+the same archive, match-list entry, strategies, settings, and software
+versions, we get the same stop decisions and bot behavior.
 
 ## 18. Strategy Sampling
 
@@ -899,7 +946,6 @@ randomness_format_version
 strategy_a_id
 strategy_b_id
 depth_stop_probability
-sampled_max_depth
 action_a
 action_b
 payoff_a
@@ -913,7 +959,7 @@ status_b
 ```
 
 Use structured JSON or JSONL for logs. Normal run and match logs must not contain
-either master seed, a depth seed, or a bot key. Store the two masters only in the
+either master seed, a stop seed, or a bot key. Store the two masters only in the
 private archive described in Section 17. The public `match_id` connects a log
 row to one entry in the fixed match list.
 
@@ -972,10 +1018,11 @@ Resolve these before freezing the main experiment.
 
 1. Exact Haskell strategy type signature.
 2. Exact opponent-simulation API.
-3. General CPU, memory, and wall-clock limits beyond the adopted nesting cap.
-   The tournament's per-run wall-clock limit is in Section 31; CPU and memory
-   limits remain open.
-4. Whether the experiment needs random inputs beyond the adopted depth stream and bounded-integer bot sampler.
+3. General CPU, memory, and wall-clock limits beyond the adopted per-call
+   stops. The tournament's per-run wall-clock limit is in Section 31, and a
+   simulate-call cap is planned (Section 8.5); CPU and memory limits remain
+   open.
+4. Whether the experiment needs random inputs beyond the adopted stop stream and bounded-integer bot sampler.
 5. Sandbox restrictions.
 6. Held-out reference strategies.
 7. LLM iteration budget.
@@ -1135,7 +1182,7 @@ cabal run osgt -- baselines PATH [--include-matches]
 ```
 
 It always emits one JSON object and always runs the complete
-`development-v4` registry described in Section 9. There is no `--json` flag,
+`development-v5` registry described in Section 9. There is no `--json` flag,
 human-output mode, baseline selector, or option for changing repetitions,
 randomness, depth, or limits. The fixed submission-compilation timeout is 30
 seconds, as is the timeout for each runner compiler or linker invocation. Each
@@ -1200,8 +1247,8 @@ cannot observe their position (Section 9), so each pair appears once. The
 strategy listed first in the configuration plays A.
 
 **Configuration.** The configuration must state every setting that affects
-matches or scores: the repetitions per pair, the depth stop probability as an
-exact fraction, self-play, and the per-run time limit. It has no defaults and
+matches or scores: the repetitions per pair, the simulation stop probability as
+an exact fraction, self-play, and the per-run time limit. It has no defaults and
 rejects unknown fields. Strategy IDs must be unique, and relative paths are
 read from the configuration file's directory.
 
@@ -1224,15 +1271,17 @@ Generated code names strategies only by position. If any strategy fails to
 compile, no match is played. The status is then `compile_error`, the exit
 code is 1, and the configuration must change, which changes the match list.
 
-**Execution.** Matches run one at a time. For each match, the parent samples
-the depth from the depth master seed and the match ID with the function that
-`runMatch` uses, and derives each position's bot seed. It then performs the
-two final bot runs in separate fresh child processes. On standard input it
-sends each child only that run's acting and opposing positions, the depth, and
-the bot seed. No child process holds a master seed, and no bot seed appears in
-a process argument list. Both `runMatch` and the child call
-`Match.runFinalBot`, so splitting a match into two processes gives the same
-actions. A core test checks this.
+**Execution.** Matches run one at a time. For each match, the parent derives
+each position's run setup with `Match.finalRunSetup`, the function that
+`runMatch` uses: the stop probability and that position's stop seed and bot
+seed. It then performs the two final bot runs in separate fresh child
+processes. On standard input it sends each child only that run's acting and
+opposing positions and its setup, as one `OSGT_RUN_REQUEST_V2` line that
+`TournamentChild` both writes and reads. No child process holds a master seed,
+and no derived seed appears in a process argument list. Both `runMatch` and
+the child call `Match.runFinalBot`, so splitting a match into two processes
+gives the same actions. A core test checks this, and the integration test
+checks each child's stops against the seeds file.
 
 Each run has its own wall-clock limit of `run_timeout_seconds`, which includes
 process start-up. Separate processes give a failure to one run while the other
@@ -1271,11 +1320,11 @@ status, the compiler, the randomness format version (Section 17.2), the
 settings, and each strategy's configured path, source SHA-256, and compile
 result. It does not record git commits or the Cabal plan. Archive those
 separately as Section 17.5 requires. Running the same configuration with the
-same seeds and software repeats every depth and action, except for runs that
-finish close to their wall-clock limit.
+same seeds and software repeats every stop decision and action, except for
+runs that finish close to their wall-clock limit.
 
 **Limitations.** The command imposes no memory or CPU limit, and wall-clock
 timing depends on machine load, which running one process at a time reduces.
-It does not count simulation calls (Section 24). It cannot run matches in
+It does not count simulation calls yet (Sections 8.5 and 24). It cannot run matches in
 parallel or resume an interrupted tournament. As with Section 30, run the
 whole command in an external sandbox for untrusted submissions.

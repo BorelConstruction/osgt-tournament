@@ -9,7 +9,11 @@ module TournamentSeeds
   , parseBotMasterSeedHex
   , renderDepthMasterSeedHex
   , renderBotMasterSeedHex
-  , deriveDepthSeed
+  , StopSeed
+  , deriveStopSeed
+  , parseStopSeedHex
+  , renderStopSeedHex
+  , stopSeedBytes
   , deriveBotSeed
   , parseBotSeedHex
   , renderBotSeedHex
@@ -34,8 +38,9 @@ newtype DepthMasterSeed = DepthMasterSeed ByteString
 newtype BotMasterSeed = BotMasterSeed ByteString
   deriving (Eq)
 
--- | The tournament has two secret seeds. One controls the chosen simulation
--- depths. The other controls the random values given to bots. This type has no
+-- | The tournament has two secret seeds. The depth master seed controls how
+-- deep simulations go: it seeds the stop decisions of every final bot run. The
+-- bot master seed controls the random values given to bots. This type has no
 -- 'Show' instance. Code must call a named rendering function to convert either
 -- secret to text.
 data TournamentSeeds = TournamentSeeds
@@ -53,6 +58,8 @@ newtype MatchId = MatchId Word64
 data BotPosition = BotA | BotB
   deriving (Eq, Show)
 
+newtype StopSeed = StopSeed ByteString
+
 newtype BotSeed = BotSeed ByteString
 
 parseDepthMasterSeedHex :: String -> Either String DepthMasterSeed
@@ -69,13 +76,27 @@ renderDepthMasterSeedHex (DepthMasterSeed bytes) = renderHex bytes
 renderBotMasterSeedHex :: BotMasterSeed -> String
 renderBotMasterSeedHex (BotMasterSeed bytes) = renderHex bytes
 
--- | Calculate the 64-bit seed used to choose this match's simulation depth.
--- HMAC-SHA256 produces 32 bytes. This function uses the first eight bytes and
--- treats the first byte as the most significant one.
-deriveDepthSeed :: DepthMasterSeed -> MatchId -> Word64
-deriveDepthSeed (DepthMasterSeed master) matchId =
-  decodeWord64BigEndian . ByteString.take 8 $
-    derive master depthDerivationLabel matchId
+-- | Calculate the secret seed of the stop decisions of the final bot run in
+-- the given position. The two positions use different labels, so the two runs
+-- of a match stop independently.
+deriveStopSeed :: DepthMasterSeed -> MatchId -> BotPosition -> StopSeed
+deriveStopSeed (DepthMasterSeed master) matchId position =
+  StopSeed (derive master (stopDerivationLabel position) matchId)
+
+-- | Read one derived stop seed. As with bot seeds, the tournament parent sends
+-- each child process only the seeds of its own run.
+parseStopSeedHex :: String -> Either String StopSeed
+parseStopSeedHex encoded =
+  fmap StopSeed (parseMasterSeedHex "stop seed" encoded)
+
+-- | Write one derived stop seed as 64 lowercase hexadecimal characters. Like a
+-- bot seed, the result is secret while its match's master seeds are; never
+-- write it to a log.
+renderStopSeedHex :: StopSeed -> String
+renderStopSeedHex (StopSeed bytes) = renderHex bytes
+
+stopSeedBytes :: StopSeed -> ByteString
+stopSeedBytes (StopSeed bytes) = bytes
 
 deriveBotSeed :: BotMasterSeed -> MatchId -> BotPosition -> BotSeed
 deriveBotSeed (BotMasterSeed master) matchId position =
@@ -104,15 +125,18 @@ derive master label (MatchId identifier) =
     (hmac master (label <> encodeWord64BigEndian identifier) :: HMAC SHA256)
 
 -- | Names the randomness rules in force: the derivation labels and byte rules
--- below, the depth and bot generators, and the rule that simulations share
--- their caller's random values. Results are comparable only between runs with
--- the same version, so any change to these rules must also change this value
--- (design specification, Section 17.2).
+-- below, the stop and bot generators, the rule that every simulate call takes
+-- its run's next stop decision, and the rule that simulations share their
+-- caller's random values. Results are comparable only between runs with the
+-- same version, so any change to these rules must also change this value
+-- (design specification, Section 17.2). Version 2 replaced version 1's single
+-- geometric depth per match with a stop decision at every simulate call.
 randomnessFormatVersion :: String
-randomnessFormatVersion = "v1"
+randomnessFormatVersion = "v2"
 
-depthDerivationLabel :: ByteString
-depthDerivationLabel = Char8.pack "osgt/depth/v1"
+stopDerivationLabel :: BotPosition -> ByteString
+stopDerivationLabel BotA = Char8.pack "osgt/stop-a/v1"
+stopDerivationLabel BotB = Char8.pack "osgt/stop-b/v1"
 
 botDerivationLabel :: BotPosition -> ByteString
 botDerivationLabel BotA = Char8.pack "osgt/bot-a/v1"
@@ -130,12 +154,6 @@ encodeWord64BigEndian value =
     , fromIntegral (value `shiftR` 8)
     , fromIntegral value
     ]
-
-decodeWord64BigEndian :: ByteString -> Word64
-decodeWord64BigEndian =
-  ByteString.foldl'
-    (\value byte -> (value `shiftL` 8) .|. fromIntegral byte)
-    0
 
 parseMasterSeedHex :: String -> String -> Either String ByteString
 parseMasterSeedHex label encoded

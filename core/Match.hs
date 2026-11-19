@@ -12,16 +12,27 @@ module Match
   , runMatch
   , BotPosition (..)
   , BotSeed
-  , sampleMatchDepth
-  , matchBotSeed
+  , StopSeed
+  , FinalRunSetup (..)
+  , finalRunSetup
   , runFinalBot
   ) where
 
-import BotRandomness (seedBotGenerator)
+import BotRandomness
+  ( StopGenerator
+  , drawStop
+  , seedBotGenerator
+  , seedStopGenerator
+  )
 import Control.Exception (evaluate)
+import Control.Monad (unless)
+import Data.List (unfoldr)
 import Game (Action, payoff)
-import Randomness (sampleGeometric, seedDepthGenerator)
-import Simulation (runBot)
+import Simulation
+  ( BotRunResult (botRunAction)
+  , StopDecisions (StopDecisions)
+  , runBot
+  )
 import Strategy (Bot)
 import TournamentSeeds
   ( BotMasterSeed
@@ -29,9 +40,10 @@ import TournamentSeeds
   , BotSeed
   , DepthMasterSeed
   , MatchId (..)
+  , StopSeed
   , TournamentSeeds (..)
   , deriveBotSeed
-  , deriveDepthSeed
+  , deriveStopSeed
   , parseBotMasterSeedHex
   , parseDepthMasterSeedHex
   , renderBotMasterSeedHex
@@ -44,28 +56,26 @@ import TournamentSeeds
 data MatchConfig = MatchConfig
   { -- | The public ID chosen for this match before 'runMatch' starts.
     matchId :: !MatchId
-  , -- | The exact probability that ends the geometric depth draw. It must be
-    -- greater than zero and at most one.
+  , -- | The exact probability that any one simulate call stops and returns
+    -- 'Nothing'. It must be greater than zero and at most one.
     matchSimulationDepthStopProbability :: !Rational
   }
   deriving (Eq, Show)
 
--- | The sampled depth, actual actions, and payoffs from a completed match.
--- Simulated actions observed while choosing these actions do not appear here
--- and do not affect the payoff directly.
+-- | The actual actions and payoffs from a completed match. Simulated actions
+-- observed while choosing these actions do not appear here and do not affect
+-- the payoff directly.
 data MatchResult = MatchResult
-  { matchSampledSimulationDepth :: !Integer
-  , matchActionA :: !Action
+  { matchActionA :: !Action
   , matchActionB :: !Action
   , matchPayoffA :: !Int
   , matchPayoffB :: !Int
   }
   deriving (Eq, Show)
 
--- | Use the match number and tournament seeds to calculate one seed for
--- choosing the maximum simulation depth and one seed for each bot. Run both
--- bots with the same maximum depth, then calculate their payoffs. If any code
--- throws an exception, 'runMatch' lets the caller receive it.
+-- | Derive each position's run setup from the match ID and the tournament
+-- seeds, run both bots, then calculate their payoffs. If any code throws an
+-- exception, 'runMatch' lets the caller receive it.
 runMatch
   :: TournamentSeeds
   -> MatchConfig
@@ -73,66 +83,75 @@ runMatch
   -> Bot
   -> IO MatchResult
 runMatch tournamentSeeds config botA botB = do
-  sampledSimulationDepth <-
-    evaluate (sampleMatchDepth tournamentSeeds config)
   actionA <-
-    runFinalBot
-      sampledSimulationDepth
-      (matchBotSeed tournamentSeeds config BotA)
-      botA
-      botB
+    runFinalBot (finalRunSetup tournamentSeeds config BotA) botA botB
   actionB <-
-    runFinalBot
-      sampledSimulationDepth
-      (matchBotSeed tournamentSeeds config BotB)
-      botB
-      botA
+    runFinalBot (finalRunSetup tournamentSeeds config BotB) botB botA
   let (payoffA, payoffB) = payoff actionA actionB
   evaluatedPayoffA <- evaluate payoffA
   evaluatedPayoffB <- evaluate payoffB
   pure
     MatchResult
-      { matchSampledSimulationDepth = sampledSimulationDepth
-      , matchActionA = actionA
+      { matchActionA = actionA
       , matchActionB = actionB
       , matchPayoffA = evaluatedPayoffA
       , matchPayoffB = evaluatedPayoffB
       }
 
--- | Choose the match's maximum simulation depth from the depth master seed and
--- the public match ID. Both final bot runs of the match use this one value.
-sampleMatchDepth :: TournamentSeeds -> MatchConfig -> Integer
-sampleMatchDepth tournamentSeeds config =
-  fst
-    ( sampleGeometric
-        (matchSimulationDepthStopProbability config)
-        (seedDepthGenerator depthSeed)
-    )
-  where
-    depthSeed =
-      deriveDepthSeed
-        (tournamentDepthMasterSeed tournamentSeeds)
-        (matchId config)
+-- | Everything one final bot run needs besides its two bots: the probability
+-- that each of its simulate calls stops, and the secret seeds of its two
+-- random streams. The tournament parent derives it and sends it to the child
+-- process that performs the run.
+data FinalRunSetup = FinalRunSetup
+  { setupStopProbability :: !Rational
+  , setupStopSeed :: !StopSeed
+  , setupBotSeed :: !BotSeed
+  }
 
--- | Calculate the secret seed of the bot that plays in the given position.
-matchBotSeed :: TournamentSeeds -> MatchConfig -> BotPosition -> BotSeed
-matchBotSeed tournamentSeeds config =
-  deriveBotSeed
-    (tournamentBotMasterSeed tournamentSeeds)
-    (matchId config)
+-- | Derive the setup of the final bot run in the given position from the
+-- tournament seeds and the public match ID. The two positions get different
+-- seeds, so their runs stop and draw random values independently.
+finalRunSetup :: TournamentSeeds -> MatchConfig -> BotPosition -> FinalRunSetup
+finalRunSetup tournamentSeeds config position =
+  FinalRunSetup
+    { setupStopProbability = matchSimulationDepthStopProbability config
+    , setupStopSeed =
+        deriveStopSeed
+          (tournamentDepthMasterSeed tournamentSeeds)
+          (matchId config)
+          position
+    , setupBotSeed =
+        deriveBotSeed
+          (tournamentBotMasterSeed tournamentSeeds)
+          (matchId config)
+          position
+    }
 
 -- | Perform one of a match's two final bot runs: the acting bot chooses its
--- scored action against its opponent, using the match's sampled depth and the
--- seed of the acting bot's position. 'runMatch' performs both runs in one
+-- scored action against its opponent. 'runMatch' performs both runs in one
 -- process; the tournament performs each in its own child process, and both
 -- paths call this function, so they produce the same actions. If bot code
 -- throws an exception, the caller receives it.
-runFinalBot :: Integer -> BotSeed -> Bot -> Bot -> IO Action
-runFinalBot sampledSimulationDepth botSeed actingBot opponentBot = do
-  (action, _) <-
+runFinalBot :: FinalRunSetup -> Bot -> Bot -> IO Action
+runFinalBot setup actingBot opponentBot = do
+  let probability = setupStopProbability setup
+  -- A zero probability would let a chain of simulations run forever.
+  unless (probability > 0 && probability <= 1) $
+    ioError
+      ( userError
+          "simulation stop probability must be greater than zero and at most one"
+      )
+  result <-
     runBot
-      sampledSimulationDepth
-      (seedBotGenerator botSeed)
+      ( StopDecisions
+          (stopDecisionsFrom probability (seedStopGenerator (setupStopSeed setup)))
+      )
+      (seedBotGenerator (setupBotSeed setup))
       actingBot
       opponentBot
-  pure action
+  pure (botRunAction result)
+
+-- | The infinite list of a run's stop decisions. Each decision is drawn only
+-- when a simulate call takes it.
+stopDecisionsFrom :: Rational -> StopGenerator -> [Bool]
+stopDecisionsFrom probability = unfoldr (Just . drawStop probability)

@@ -2,6 +2,7 @@
 
 module Main (main) where
 
+import BotRandomness (drawStop, seedStopGenerator)
 import Control.Exception
   ( SomeException
   , displayException
@@ -27,6 +28,17 @@ import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
 import Data.Foldable (toList)
 import qualified Data.Map.Strict as Map
+import Data.Ratio ((%))
+import Match
+  ( BotPosition (BotA, BotB)
+  , FinalRunSetup (..)
+  , MatchConfig (..)
+  , MatchId (..)
+  , TournamentSeeds (..)
+  , finalRunSetup
+  , parseBotMasterSeedHex
+  , parseDepthMasterSeedHex
+  )
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -61,7 +73,6 @@ data MatchRow = MatchRow
   { rowMatchId :: Int
   , rowStrategyA :: Text
   , rowStrategyB :: Text
-  , rowDepth :: Integer
   , rowStatusA :: Text
   , rowStatusB :: Text
   , rowActionA :: Maybe Text
@@ -137,6 +148,16 @@ testRoundRobin context =
     assertEqual "match IDs" [1 .. 20] (map rowMatchId rows)
     forM_ rows checkRowConsistency
     forM_ rows checkFixtureBehavior
+    let fairOutcomes = concatMap fairRuns rows
+    assertTrue
+      "some fair run against defect cooperates because its call stopped"
+      (("defect", "ok", Just "cooperate") `elem` fairOutcomes)
+    assertTrue
+      "some fair run against defect copies the defection"
+      (("defect", "ok", Just "defect") `elem` fairOutcomes)
+    assertTrue
+      "some fair run reaches the failing bot"
+      (("raise-error", "error", Nothing) `elem` fairOutcomes)
 
     results <- requireArrayField "results" report
     assertEqual "one result per strategy" 4 (length results)
@@ -202,17 +223,19 @@ checkRowConsistency row = do
     label position text =
       "match " ++ show (rowMatchId row) ++ " run " ++ position ++ " " ++ text
 
--- | The fixtures' known behavior. In particular, the fair bot's run fails
--- exactly when it reaches the failing bot through a simulation.
+-- | The fixtures' known behavior. The fair bot makes one simulate call. When
+-- that call stops, the bot cooperates; otherwise its run fails exactly when it
+-- reaches the failing bot through the simulation. The expected stop is
+-- computed from the seeds file, so the check also confirms that the parent
+-- sends each child its own run's stop seed.
 checkFixtureBehavior :: MatchRow -> IO ()
 checkFixtureBehavior row = do
-  checkSide (rowStrategyA row) (rowStrategyB row) (rowStatusA row) (rowActionA row) (rowDetailA row)
-  checkSide (rowStrategyB row) (rowStrategyA row) (rowStatusB row) (rowActionB row) (rowDetailB row)
+  checkSide BotA (rowStrategyA row) (rowStrategyB row) (rowStatusA row) (rowActionA row) (rowDetailA row)
+  checkSide BotB (rowStrategyB row) (rowStrategyA row) (rowStatusB row) (rowActionB row) (rowDetailB row)
   where
-    depth = rowDepth row
     label strategy = "match " ++ show (rowMatchId row) ++ " " ++ Text.unpack strategy
     expectRun strategy expected actual = assertEqual (label strategy) expected actual
-    checkSide strategy opponent status action detail =
+    checkSide position strategy opponent status action detail =
       case strategy of
         "cooperate" -> expectRun strategy ("ok", Just "cooperate") (status, action)
         "defect" -> expectRun strategy ("ok", Just "defect") (status, action)
@@ -222,11 +245,18 @@ checkFixtureBehavior row = do
             (label strategy ++ " records the exception text")
             (maybe False ("deliberate failure second line" `Text.isInfixOf`) detail)
         "fair"
-          | depth == 0 -> expectRun strategy ("ok", Just "cooperate") (status, action)
+          | firstCallStops (rowMatchId row) position ->
+              expectRun strategy ("ok", Just "cooperate") (status, action)
           | opponent == "raise-error" -> expectRun strategy ("error", Nothing) (status, action)
           | opponent == "defect" -> expectRun strategy ("ok", Just "defect") (status, action)
           | otherwise -> expectRun strategy ("ok", Just "cooperate") (status, action)
         _ -> failTest ("unexpected strategy " ++ Text.unpack strategy)
+
+-- | Each run of the fair fixture in a row: its opponent, status, and action.
+fairRuns :: MatchRow -> [(Text, Text, Maybe Text)]
+fairRuns row =
+  [(rowStrategyB row, rowStatusA row, rowActionA row) | rowStrategyA row == "fair"]
+    ++ [(rowStrategyA row, rowStatusB row, rowActionB row) | rowStrategyB row == "fair"]
 
 -- | Recompute a strategy's total from the rows: its payoff in each match, with
 -- the mean of both positions when it played its own copy.
@@ -401,7 +431,7 @@ writeConfig directory name repetitions selfPlay timeoutSeconds strategies = do
     name
     ( object
         [ "repetitions_per_pair" .= repetitions
-        , "simulation_depth_stop_probability" .= ("1/3" :: Text)
+        , "simulation_depth_stop_probability" .= stopProbabilityText
         , "include_self_play" .= selfPlay
         , "run_timeout_seconds" .= timeoutSeconds
         , "strategies" .= entries
@@ -419,6 +449,38 @@ writeSeeds directory = do
   let path = directory </> "seeds.txt"
   writeFile path ("depth=" ++ depthSeedHex ++ "\nbot=" ++ botSeedHex ++ "\n")
   pure path
+
+-- | The stop probability that 'writeConfig' writes, as text and as a value.
+-- With the test seeds, 2/5 makes the fair fixture's call stop in some runs
+-- and run in others ('testRoundRobin' checks this), and its numerator tests
+-- that the request carries both parts of the fraction.
+stopProbabilityText :: Text
+stopProbabilityText = "2/5"
+
+stopProbability :: Rational
+stopProbability = 2 % 5
+
+-- | Whether the first simulate call of the run in the given position of the
+-- given match stops, under the seeds that 'writeSeeds' writes.
+firstCallStops :: Int -> BotPosition -> Bool
+firstCallStops identifier position =
+  fst (drawStop (setupStopProbability setup) (seedStopGenerator (setupStopSeed setup)))
+  where
+    setup =
+      finalRunSetup
+        testSeeds
+        MatchConfig
+          { matchId = MatchId (fromIntegral identifier)
+          , matchSimulationDepthStopProbability = stopProbability
+          }
+        position
+    testSeeds =
+      TournamentSeeds
+        { tournamentDepthMasterSeed = expectSeed (parseDepthMasterSeedHex depthSeedHex)
+        , tournamentBotMasterSeed = expectSeed (parseBotMasterSeedHex botSeedHex)
+        }
+    expectSeed (Right seed) = seed
+    expectSeed (Left message) = error ("invalid test seed: " ++ message)
 
 readMatchRows :: FilePath -> IO [MatchRow]
 readMatchRows outputDirectory = do
@@ -438,7 +500,6 @@ parseMatchRow =
       <$> fields .: "match_id"
       <*> fields .: "strategy_a_id"
       <*> fields .: "strategy_b_id"
-      <*> fields .: "sampled_simulation_depth"
       <*> fields .: "status_a"
       <*> fields .: "status_b"
       <*> fields .: "action_a"

@@ -9,5 +9,5 @@ chooseAction :: Bot -> StrategyM Action
 chooseAction opponent = do
   observed <- simulate opponent submission
   case observed of
-    Nothing -> error "intentional depth-zero failure"
+    Nothing -> error "intentional failure when the simulation stops"
     Just _ -> pure D

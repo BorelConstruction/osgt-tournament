@@ -6,7 +6,7 @@ Prisoner's Dilemma. A strategy may simulate an opponent through the public API,
 but it may not inspect the opponent's source code.
 
 The runner currently supports strategy execution, bounded random integers,
-simulation with a random depth limit, scoring, repeatable matches, submission
+simulation that stops at random call by call, scoring, repeatable matches, submission
 validation, evaluation against a fixed development-baseline suite, and a
 round-robin tournament among submitted strategies.
 
@@ -127,7 +127,7 @@ command reaches match execution:
 cabal run osgt -- baselines path/to/strategy.hs --include-matches
 ```
 
-Development suite `development-v4` always runs all eight public baselines:
+Development suite `development-v5` always runs all eight public baselines:
 
 - `cooperate` always returns `C`.
 - `defect` always returns `D`.
@@ -144,7 +144,7 @@ Development suite `development-v4` always runs all eight public baselines:
   opponent would defect there. Otherwise it behaves like `fair`, but simulates
   its opponent against `punish`.
 - `budget_burner` simulates itself against its opponent, so that the chain of
-  simulations reaches the depth limit, then returns `D`.
+  self-simulations continues until one of its calls stops, then returns `D`.
 
 These correspond to the baseline table in the project specification. The design
 specification records how each table row was interpreted.
@@ -155,7 +155,7 @@ Match IDs are permanently assigned in registry order: `cooperate` uses 1--10,
 41--50, `exploit` 51--60, `punish` 61--70, and `budget_burner` 71--80. New
 baselines are appended rather than changing these assignments.
 
-The suite uses simulation-depth stop probability `1/5` and these public,
+The suite uses simulation stop probability `1/5` and these public,
 development-only seeds:
 
 ```text
@@ -174,7 +174,7 @@ put the submission first:
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v4",
+  "baseline_set": "development-v5",
   "settings": {
     "repetitions_per_baseline": 10,
     "simulation_depth_stop_probability": "1/5"
@@ -195,9 +195,9 @@ put the submission first:
 
 The example shows the shape of one result item; a successful real response has
 all eight. With `--include-matches`, the top-level `matches` array records the
-`baseline`, `repetition`, `match_id`, `sampled_simulation_depth`,
-`submission_action`, `baseline_action`, `submission_payoff`, and
-`baseline_payoff` for every completed match. Failures before match execution
+`baseline`, `repetition`, `match_id`, `submission_action`,
+`baseline_action`, `submission_payoff`, and `baseline_payoff` for every
+completed match. Failures before match execution
 omit this field even when the option was supplied.
 
 The fixed compilation timeout is 30 seconds and the fixed timeout for each
@@ -285,9 +285,9 @@ links all strategies into one runner and plays the matches one at a time.
 
 Each match's two final bot runs happen in separate child processes. Each run
 has its own wall-clock limit of `run_timeout_seconds`, which includes process
-start-up (about 10 ms). The parent derives the match's depth and both bot
-seeds from the master seeds and sends each child only the values for its own
-run, on standard input, so no child process holds a master seed.
+start-up (about 10 ms). The parent derives each run's stop seed and bot seed
+from the master seeds and sends each child only the values for its own run,
+on standard input, so no child process holds a master seed.
 
 A run that throws an exception, exceeds its limit, or ends abnormally is
 recorded as `error`, `timeout`, or `crashed`, and scored as if the bot had
@@ -299,8 +299,8 @@ simulated it. The exception text usually names the package unit whose code
 raised it: `osgt-submission-s3` is the fourth strategy in the configuration.
 
 Each line of `matches.jsonl` contains `match_id`, `repetition`,
-`strategy_a_id`, `strategy_b_id`, and `sampled_simulation_depth`, and for each
-position `x` in `a` and `b`:
+`strategy_a_id`, and `strategy_b_id`, and for each position `x` in `a` and
+`b`:
 
 - `status_x`: `ok`, `error`, `timeout`, or `crashed`;
 - `action_x`: the returned action, or null when the run failed;
@@ -355,10 +355,14 @@ submission =
 For example, `uniform 2` can replace a separate coin operation.
 
 `simulate target counterfactual` asks how `target` acts against
-`counterfactual`. It returns `Nothing` when the simulation depth limit prevents
-the call. Simulations started during one final bot run use the same sequence of
-random values as their caller, so a simulation can change a later `uniform`
-result.
+`counterfactual`. Every call can stop: with a fixed probability, independently
+of every other call, it returns `Nothing` without running `target`. A chain of
+nested simulations therefore ends at a random depth. Because each call decides
+separately, a bot that simulates several times per call branches, and if the
+simulated bots do the same, the number of simulations can grow without bound
+until the run fails. Simulations started during one final bot run use the same
+sequence of random values as their caller, so a simulation can change a later
+`uniform` result.
 
 Only the two final actions affect the payoff. Actions returned by `simulate`
 give information to a strategy but receive no score.
@@ -400,13 +404,14 @@ config =
 -- result <- runMatch tournamentSeeds config botA botB
 ```
 
-`MatchResult` contains the chosen simulation depth, final actions, and payoffs.
+`MatchResult` contains the final actions and payoffs.
 
 ## Seeds and match IDs
 
 One tournament uses two secret master seeds:
 
-- The depth master seed controls the simulation-depth choices.
+- The depth master seed controls where simulations stop: each final bot run
+  gets its own stream of stop decisions.
 - The bot master seed controls the random values returned to bots.
 
 Generate both seeds once, after the submissions and match list are final.

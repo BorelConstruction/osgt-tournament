@@ -123,21 +123,25 @@ expectedAlwaysDefectReport :: Value
 expectedAlwaysDefectReport =
   object
     [ "status" .= ("ok" :: String)
-    , "baseline_set" .= ("development-v4" :: String)
+    , "baseline_set" .= ("development-v5" :: String)
     , "settings" .= expectedSettings
     , "results"
-        -- Against an always-defect submission, fair, epsilon_naive_fair,
-        -- exploit, and punish cooperate exactly when the sampled depth is 0
-        -- (no epsilon draw fires in matches 41--50). With p = 1/5 that happens
-        -- in 1, 3, 1, and 3 of their ten matches. coin_toss uses only the
-        -- bot's random values, which p does not affect.
+        -- The always-defect submission never simulates. Against it,
+        -- fair and epsilon_naive_fair cooperate exactly when their one
+        -- simulation stops (no epsilon draw fires in matches 41--50), exploit
+        -- when its second, mirroring simulation stops, and punish only when
+        -- both of its simulations stop. With p = 1/5 that happens in 1, 3, 5,
+        -- and 0 of their ten matches; an independent Python implementation of
+        -- the seed derivation, ChaCha20, and the stop draw gives the same
+        -- counts. coin_toss uses only the bot's random values, which stop
+        -- decisions do not affect.
         .= [ expectedSummary "cooperate" 10 0 30 3 0 0
            , expectedSummary "defect" 0 10 10 1 10 1
            , expectedSummary "fair" 1 9 12 1.2 9 0.9
            , expectedSummary "coin_toss" 4 6 18 1.8 6 0.6
            , expectedSummary "epsilon_naive_fair" 3 7 16 1.6 7 0.7
-           , expectedSummary "exploit" 1 9 12 1.2 9 0.9
-           , expectedSummary "punish" 3 7 16 1.6 7 0.7
+           , expectedSummary "exploit" 5 5 20 2 5 0.5
+           , expectedSummary "punish" 0 10 10 1 10 1
            , expectedSummary "budget_burner" 0 10 10 1 10 1
            ]
     , "diagnostics" .= ([] :: [String])
@@ -159,12 +163,26 @@ expectedSummary
   -> Int
   -> Double
   -> Value
-expectedSummary baseline dcCount ddCount submissionTotal submissionMean baselineTotal baselineMean =
+expectedSummary = expectedSummaryOf 10
+
+-- | The aggregate for one baseline against a submission that defected in
+-- every completed match, so only the DC and DD cells can be nonzero.
+expectedSummaryOf
+  :: Int
+  -> String
+  -> Int
+  -> Int
+  -> Int
+  -> Double
+  -> Int
+  -> Double
+  -> Value
+expectedSummaryOf matchCount baseline dcCount ddCount submissionTotal submissionMean baselineTotal baselineMean =
   object
     [ "baseline" .= baseline
-    , "matches" .= (10 :: Int)
+    , "matches" .= matchCount
     , "submission_actions"
-        .= object ["cooperate" .= (0 :: Int), "defect" .= (10 :: Int)]
+        .= object ["cooperate" .= (0 :: Int), "defect" .= matchCount]
     , "joint_actions"
         .= object
           [ "CC" .= (0 :: Int)
@@ -194,53 +212,40 @@ testCompileFailure context = do
   assertEmptyResults report
   assertNoField "matches" report
 
--- The fixture throws when its simulation returns Nothing, so it fails at the
--- first match whose sampled depth is 0. With p = 1/5 that is match 5; the
--- first four matches, against cooperate, complete.
+-- The fixture makes one simulate call and throws when it stops, so it fails
+-- at the first match whose first stop decision for the submission's position
+-- is a stop. With p = 1/5 that is match 15, the fifth against defect (the
+-- Python reference agrees); the ten matches against cooperate and the first
+-- four against defect complete, and the submission defects in all of them.
 testRuntimeFailure :: TestContext -> IO ()
 testRuntimeFailure context = do
-  source <- fixturePath "runtime-error-at-depth-zero.hs"
+  source <- fixturePath "runtime-error-when-stopped.hs"
   result <- runBaselines context Nothing source ["--include-matches"]
   report <- assertFailureReport "runtime_error" (ExitFailure 2) "match" result
   failure <- requireObjectField "failure" report
   assertFields
     "runtime failure context"
-    [ ("baseline", String "cooperate")
+    [ ("baseline", String "defect")
     , ("repetition", toJSON (5 :: Int))
-    , ("match_id", toJSON (5 :: Int))
+    , ("match_id", toJSON (15 :: Int))
     ]
     failure
   assertField
     "partial baseline summaries"
     "results"
     ( toJSON
-        [ object
-            [ "baseline" .= ("cooperate" :: String)
-            , "matches" .= (4 :: Int)
-            , "submission_actions"
-                .= object ["cooperate" .= (0 :: Int), "defect" .= (4 :: Int)]
-            , "joint_actions"
-                .= object
-                  [ "CC" .= (0 :: Int)
-                  , "CD" .= (0 :: Int)
-                  , "DC" .= (4 :: Int)
-                  , "DD" .= (0 :: Int)
-                  ]
-            , "submission_payoff"
-                .= object ["total" .= (12 :: Int), "mean" .= (3 :: Double)]
-            , "baseline_payoff"
-                .= object ["total" .= (0 :: Int), "mean" .= (0 :: Double)]
-            ]
+        [ expectedSummaryOf 10 "cooperate" 10 0 30 3 0 0
+        , expectedSummaryOf 4 "defect" 0 4 4 1 4 1
         ]
     )
     report
   matches <- requireArrayField "matches" report
-  assertEqual "completed match count before runtime failure" 4 (length matches)
+  assertEqual "completed match count before runtime failure" 14 (length matches)
   matchObjects <- mapM (requireObject "completed match") matches
   completedMatchIds <- mapM (requireField "match_id") matchObjects
   assertEqual
     "completed match IDs before runtime failure"
-    (map toJSON [1 .. 4 :: Int])
+    (map toJSON [1 .. 14 :: Int])
     completedMatchIds
 
 testMatchTimeout :: TestContext -> IO ()
@@ -277,7 +282,7 @@ assertFailureReport expectedStatus expectedExitCode expectedPhase result = do
   assertEqual "failure exit code" expectedExitCode (commandExitCode result)
   report <- requireObject "baseline report" (commandValue result)
   assertField "failure status" "status" (String expectedStatus) report
-  assertField "baseline set" "baseline_set" (String "development-v4") report
+  assertField "baseline set" "baseline_set" (String "development-v5") report
   assertField "fixed settings" "settings" expectedSettings report
   diagnostics <- requireArrayField "diagnostics" report
   assertTrue "failed baseline evaluation returned no diagnostics" (not (null diagnostics))

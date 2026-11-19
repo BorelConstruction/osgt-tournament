@@ -26,11 +26,12 @@ data DevelopmentMatch = DevelopmentMatch
   }
   deriving (Eq, Show)
 
--- | Names the suite's fixed schedule, seeds, and settings. Version 4 changed
--- only the depth stop probability, from 1/3 to 1/5, which changes the sampled
--- depths and therefore the results.
+-- | Names the suite's fixed schedule, seeds, and settings. Version 5 replaced
+-- the single depth sampled for each match with a stop decision at every
+-- simulate call (randomness format v2). The schedule, seeds, and stop
+-- probability are unchanged, but the results differ from version 4.
 developmentBaselineSetVersion :: String
-developmentBaselineSetVersion = "development-v4"
+developmentBaselineSetVersion = "development-v5"
 
 developmentRepetitionsPerBaseline :: Int
 developmentRepetitionsPerBaseline = 10

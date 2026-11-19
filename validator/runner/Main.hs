@@ -56,8 +56,7 @@ requireMatchId encoded =
 renderResult :: MatchResult -> String
 renderResult result =
   unwords
-    [ "OSGT_MATCH_V1"
-    , show (matchSampledSimulationDepth result)
+    [ "OSGT_MATCH_V2"
     , show (matchActionA result)
     , show (matchActionB result)
     , show (matchPayoffA result)
