@@ -14,11 +14,18 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC
 import Data.Char (isSpace, toUpper)
 import Data.Foldable (toList)
+import Data.List (intercalate, isInfixOf, isPrefixOf)
 import qualified Data.Map.Strict as Map
 import Data.Map.Strict (Map)
+import Data.Maybe (mapMaybe)
+import Data.Ratio (denominator, numerator)
 import Data.Text (Text)
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as TextEncoding
+import DevelopmentSuite
+  ( developmentSimulateCallLimit
+  , developmentSimulationDepthStopProbability
+  )
 import Paths_osgt_tournament (getDataFileName)
 import System.Directory
   ( copyFile
@@ -29,7 +36,7 @@ import System.Directory
   )
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (ExitFailure, ExitSuccess), exitFailure)
-import System.FilePath ((</>))
+import System.FilePath ((</>), isAbsolute, takeDirectory, takeFileName)
 import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process
@@ -108,6 +115,11 @@ runAllTests = do
   runNamed "rejects a zero-second compiler timeout" $ testZeroTimeout context
   runNamed "reports checker setup failures" $ testCheckerFailure context
   runNamed "supports human-readable output" $ testHumanReadableOutput context
+  runNamed "lists the model-facing prompt files" $ testPromptFiles context
+  runNamed "compiles every prompt example as a submission" $ testPromptExamples context
+  runNamed "matches the prompt API signatures to GameAPI" $ testPromptSignatures context
+  runNamed "keeps the prompt baselines copy current" $ testPromptBaselines context
+  runNamed "keeps development values out of the prompt" $ testPromptHiddenValues context
 
 acceptedFixtures :: [FilePath]
 acceptedFixtures =
@@ -322,6 +334,206 @@ testHumanReadableOutput context = do
   assertTrue
     "human-readable validation produced no output"
     (not (all isSpace (standardOutput ++ standardError)))
+
+-- | Run @osgt prompt@ and return the files it lists: the rules and API, then
+-- the baselines' source, each as an absolute path to an existing file.
+promptPaths :: TestContext -> IO (FilePath, FilePath)
+promptPaths context = do
+  (exitCode, standardOutput, standardError) <-
+    runValidatorProcess context [] Nothing ["prompt"]
+  assertEqual ("prompt exit code; stderr was " ++ show standardError) ExitSuccess exitCode
+  let paths = lines standardOutput
+  assertEqual "prompt file names" ["api.md", "Baselines.hs"] (map takeFileName paths)
+  forM_ paths $ \path -> do
+    assertTrue ("prompt path is not absolute: " ++ path) (isAbsolute path)
+    present <- doesFileExist path
+    assertTrue ("prompt file is missing: " ++ path) present
+  case paths of
+    [apiPath, baselinesPath] -> pure (apiPath, baselinesPath)
+    _ -> failTest ("unexpected prompt output: " ++ show standardOutput)
+
+testPromptFiles :: TestContext -> IO ()
+testPromptFiles context = do
+  _ <- promptPaths context
+  (exitCode, standardOutput, _) <-
+    runValidatorProcess context [] Nothing ["prompt", "extra"]
+  assertEqual "prompt exit code with an extra argument" (ExitFailure 2) exitCode
+  assertEqual "prompt output with an extra argument" "" standardOutput
+
+-- | Wrap every example in a submission and require the validator to accept
+-- it, so the examples the models read always compile.
+testPromptExamples :: TestContext -> IO ()
+testPromptExamples context = do
+  (apiPath, _) <- promptPaths context
+  markdown <- readUtf8File apiPath
+  let examples = haskellBlocks "## Examples" markdown
+  assertTrue "the prompt has no Haskell examples" (not (null examples))
+  withSystemTempDirectory "osgt-prompt-examples" $ \directory ->
+    forM_ (zip [1 :: Int ..] examples) $ \(index, example) -> do
+      let source = directory </> ("Example" ++ show index ++ ".hs")
+      writeUtf8File source (exampleSubmission example)
+      result <- runJsonValidator context [] Nothing source []
+      unless (validationStatus result == "accepted") . failTest $
+        "prompt example "
+          ++ show index
+          ++ " was not accepted: "
+          ++ show (validationDiagnostics result)
+          ++ "\n"
+          ++ unlines example
+
+-- | A complete file stays as it is. Any other example is a sequence of
+-- statements inside a strategy, where @opponent@ is the opponent and
+-- @submission@ the strategy itself.
+exampleSubmission :: [String] -> String
+exampleSubmission example
+  | any ("module " `isPrefixOf`) example = unlines example
+  | otherwise =
+      unlines
+        ( [ "module Submission (submission) where"
+          , ""
+          , "import GameAPI"
+          , ""
+          , "submission :: Bot"
+          , "submission ="
+          , "  bot"
+          , "    (\\opponent -> do"
+          ]
+            ++ map ("        " ++) example
+            ++ ["        pure C", "    )"]
+        )
+
+-- | Compile one binding per signature in the prompt's API block, so a
+-- signature that no longer matches GameAPI fails to type-check.
+testPromptSignatures :: TestContext -> IO ()
+testPromptSignatures context = do
+  (apiPath, _) <- promptPaths context
+  markdown <- readUtf8File apiPath
+  let declarations = concat (haskellBlocks "## API" markdown)
+      signatures = mapMaybe parseSignature declarations
+  assertEqual "prompt API signatures" ["bot", "simulate", "uniform"] (map fst signatures)
+  assertTrue
+    "the prompt API does not declare Action as C | D"
+    (any ("data Action = C | D" `isPrefixOf`) declarations)
+  withSystemTempDirectory "osgt-prompt-signatures" $ \directory -> do
+    let source = directory </> "Signatures.hs"
+    writeUtf8File source (signatureSubmission signatures)
+    result <- runJsonValidator context [] Nothing source []
+    unless (validationStatus result == "accepted") . failTest $
+      "the prompt API signatures do not match GameAPI: "
+        ++ show (validationDiagnostics result)
+
+parseSignature :: String -> Maybe (String, String)
+parseSignature line =
+  let (name, afterName) = span (not . isSpace) line
+      rest = dropWhile isSpace afterName
+   in if not (null name) && "::" `isPrefixOf` rest
+        then Just (name, dropWhile isSpace (drop 2 rest))
+        else Nothing
+
+-- | Bind each name at its documented type, and use the documented
+-- constructors and instances of 'Action'.
+signatureSubmission :: [(String, String)] -> String
+signatureSubmission signatures =
+  unlines
+    ( [ "module Submission (submission) where"
+      , ""
+      , "import GameAPI"
+      , ""
+      , "submission :: Bot"
+      , "submission = bot (\\_ -> pure (fst actionCheck))"
+      , ""
+      , "actionCheck :: (Action, (Bool, String))"
+      , "actionCheck = (C, (C == D, show D))"
+      ]
+        ++ concat
+          [ [ ""
+            , checkName ++ " :: " ++ signatureType
+            , checkName ++ " = " ++ name
+            ]
+          | (index, (name, signatureType)) <- zip [1 :: Int ..] signatures
+          , let checkName = "signatureCheck" ++ show index
+          ]
+    )
+
+-- | The prompt's copy of the baselines must be core/Baselines.hs without its
+-- comments, which cite literature and describe the runner.
+testPromptBaselines :: TestContext -> IO ()
+testPromptBaselines context = do
+  (_, copyPath) <- promptPaths context
+  let root = takeDirectory (takeDirectory copyPath)
+  original <- readUtf8File (root </> "core" </> "Baselines.hs")
+  copy <- readUtf8File copyPath
+  unless (copy == withoutCommentLines original) . failTest $
+    "prompt/Baselines.hs differs from core/Baselines.hs without comments; "
+      ++ "regenerate it with: grep -v '^[[:space:]]*--' core/Baselines.hs | cat -s > prompt/Baselines.hs"
+
+-- | What @grep -v '^[[:space:]]*--' | cat -s@ prints: every line that does
+-- not start with a comment, with runs of empty lines squeezed into one.
+withoutCommentLines :: String -> String
+withoutCommentLines = unlines . squeeze . filter (not . isCommentLine) . lines
+  where
+    isCommentLine line = "--" `isPrefixOf` dropWhile isSpace line
+    squeeze ("" : "" : rest) = squeeze ("" : rest)
+    squeeze (line : rest) = line : squeeze rest
+    squeeze [] = []
+
+-- | Models must not learn the development suite's stop probability,
+-- simulate-call limit, memory cap or match time limit from the prompt.
+testPromptHiddenValues :: TestContext -> IO ()
+testPromptHiddenValues context = do
+  (apiPath, baselinesPath) <- promptPaths context
+  forM_ [apiPath, baselinesPath] $ \path -> do
+    text <- readUtf8File path
+    forM_ hiddenValueTexts $ \hidden ->
+      assertTrue
+        (path ++ " states the hidden value " ++ show hidden)
+        (not (hidden `isInfixOf` text))
+
+-- | Ways the development values could be written. The memory cap (256 MB) and
+-- match time limit (5 seconds) are fixed in SubmissionBenchmarks, which the
+-- tests cannot import, so those two are repeated here.
+hiddenValueTexts :: [String]
+hiddenValueTexts =
+  [ show (numerator probability) ++ "/" ++ show (denominator probability)
+  , show (fromRational probability :: Double)
+  , show (round (100 * probability) :: Integer) ++ "%"
+  , show developmentSimulateCallLimit
+  , groupThousands developmentSimulateCallLimit
+  , "256"
+  , "5 s"
+  , "5 second"
+  ]
+  where
+    probability = developmentSimulationDepthStopProbability
+
+groupThousands :: Int -> String
+groupThousands value =
+  reverse (intercalate "," (groupsOfThree (reverse (show value))))
+  where
+    groupsOfThree [] = []
+    groupsOfThree digits = take 3 digits : groupsOfThree (drop 3 digits)
+
+-- | The fenced Haskell blocks in one @## @ section of a Markdown file, each as
+-- its lines without the fences.
+haskellBlocks :: String -> String -> [[String]]
+haskellBlocks heading markdown = collect sectionLines
+  where
+    sectionLines =
+      takeWhile
+        (not . ("## " `isPrefixOf`))
+        (drop 1 (dropWhile (/= heading) (lines markdown)))
+    collect remaining =
+      case dropWhile (/= "```haskell") remaining of
+        [] -> []
+        _ : rest ->
+          let (block, afterBlock) = break (== "```") rest
+           in block : collect (drop 1 afterBlock)
+
+readUtf8File :: FilePath -> IO String
+readUtf8File path = Text.unpack . TextEncoding.decodeUtf8 <$> BS.readFile path
+
+writeUtf8File :: FilePath -> String -> IO ()
+writeUtf8File path = BS.writeFile path . TextEncoding.encodeUtf8 . Text.pack
 
 makeSourceOfSize :: Int -> BS.ByteString
 makeSourceOfSize requestedSize

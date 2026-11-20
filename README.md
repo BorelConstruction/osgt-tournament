@@ -396,6 +396,35 @@ give information to a strategy but receive no score.
 Submitted code cannot inspect a `Bot`, start a strategy computation itself, or
 turn an arbitrary `IO` action into `StrategyM`.
 
+## Files for the models that write strategies
+
+Models should see only the `prompt/` folder. The rest of this repository,
+including this README, states values they must not learn. List the files, in
+prompt order, with:
+
+```text
+cabal run osgt -- prompt
+```
+
+The command takes no options and prints one absolute path per line. The
+generation loop appends the files to its prompt, for example with
+`for f in $(osgt prompt); do cat "$f" >> prompt; done`.
+
+- `prompt/api.md` gives the submission file rules, how simulation and the call
+  budget work, what makes a run fail and how a failure scores, the API, and
+  short examples. It does not state the stop probability or any limit.
+- `prompt/Baselines.hs` is `core/Baselines.hs` without its comments.
+
+The validation tests compile every example in `api.md` as a submission, check
+its signatures against `GameAPI`, require `prompt/Baselines.hs` to match
+`core/Baselines.hs` without comments, and fail if either file states the
+development suite's stop probability or limits. After changing
+`core/Baselines.hs`, regenerate the copy:
+
+```text
+grep -v '^[[:space:]]*--' core/Baselines.hs | cat -s > prompt/Baselines.hs
+```
+
 ## Run one match
 
 The runner runs a match with:

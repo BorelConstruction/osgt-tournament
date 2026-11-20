@@ -488,9 +488,9 @@ Every `baselines` call runs all registered development bots. The model cannot
 select a subset or change the suite's repetitions, random inputs, depth policy,
 or timeouts. Baselines are repository-provided compiled code in a registry. Additions are
 made by adding a bot and appending its registry entry, which preserves all
-existing names and match-ID assignments. The LLM receives behavioral results
-and documented semantics, not baseline source code or access to baseline
-modules.
+existing names and match-ID assignments. The LLM receives behavioral results,
+documented semantics, and the baselines' source without comments (Section
+32), but no access to baseline modules.
 
 For each baseline the suite runs ten matches with the submission always as
 player A. Position is an engine-internal random-stream namespace that strategies
@@ -1452,3 +1452,52 @@ runs, not for the compiler. Wall-clock timing depends on machine load, which
 running one process at a time reduces.
 It cannot run matches in parallel or resume an interrupted tournament. As with Section 30, run the
 whole command in an external sandbox for untrusted submissions.
+
+## 32. Prompt Files for Models
+
+Adopted 2026-11-20. The generation loop in the other repository builds the
+prompt, but what models learn about the submission format, the API, and the
+runner's limits is owned here. The team asked for a command that lists those
+files so the loop can append them to its prompt.
+
+`cabal run osgt -- prompt` prints the absolute paths of the model-facing
+files, one per line and in prompt order. It takes no options, and any
+argument is a usage error (exit 2). The files come from the checker's own
+repository, located from its executable as the validator does, never from
+the caller's directory:
+
+- `prompt/api.md`: the submission file rules, how simulation and the call
+  budget work, what makes a run fail and how a failure scores, the API
+  signatures, and examples;
+- `prompt/Baselines.hs`: `core/Baselines.hs` without comments. The comments
+  cite literature, which the team keeps out of the prompt, and describe the
+  runner.
+
+Choices in the wording of `api.md`, made with the researcher:
+
+- The stop probability, the call budget, the memory cap, and the time limit
+  are described, but their values are not stated (Section 15). The text says
+  the tournament may use different values from the baseline runs.
+- It does not say that only "final" actions are scored. That wording treats
+  a strategy and a simulated copy of it as different players, which
+  misrepresents the logic.
+- Shared randomness is described only by its consequence: a simulation and
+  the real match use different random seeds, so simulations agree with real
+  behavior only on average. How the generator is passed along is an
+  implementation detail and is left out.
+- A paragraph saying that strategies which simulate several times "branch"
+  was dropped as obscure, and false for simulations of bots that do not
+  simulate. The budget's description already says that calls made by
+  simulated strategies count.
+- Each example shows one function and is not a strategy, so that examples do
+  not steer models toward particular constructions.
+- Rules that belong to the generation loop, such as the requirement that an
+  entry pass `baselines`, and the statuses in the baselines report, are left
+  to the loop's own prompt.
+
+The validation tests keep the files consistent with the code. They wrap every
+example in a minimal submission and require the validator to accept it. They
+compile one binding per documented signature against `GameAPI`. They require
+`prompt/Baselines.hs` to equal `core/Baselines.hs` with comment lines removed
+and runs of empty lines squeezed. They fail if either file states the
+development stop probability, call limit, memory cap, or time limit.

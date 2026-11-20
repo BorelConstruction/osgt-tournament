@@ -14,6 +14,7 @@ module SubmissionValidation
   , classifyCompilation
   , compilerDiagnostics
   , discoverBuildToolchain
+  , findProjectRoot
   , prepareSubmission
   , runCapturedProcess
   , runCapturedProcessWithInput

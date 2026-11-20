@@ -1,6 +1,7 @@
 module Main (main) where
 
 import Control.Exception (SomeException, displayException, try)
+import Control.Monad (filterM)
 import qualified Data.ByteString.Lazy.Char8 as LBS8
 import Data.Char (ord)
 import Numeric (showHex)
@@ -19,10 +20,13 @@ import SubmissionTournament
 import SubmissionValidation
   ( ValidationResult (..)
   , ValidationStatus (..)
+  , findProjectRoot
   , validateSubmission
   )
+import System.Directory (doesFileExist)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitWith)
+import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 import Text.Read (readMaybe)
 
@@ -46,6 +50,7 @@ main = do
   case arguments of
     "baselines" : baselineArguments -> runBaselinesCommand baselineArguments
     "tournament" : tournamentArguments -> runTournamentCommand tournamentArguments
+    "prompt" : promptArguments -> runPromptCommand promptArguments
     _ -> runValidationCommand arguments
 
 runValidationCommand :: [String] -> IO ()
@@ -141,6 +146,39 @@ parseTournamentArguments [] = Left "expected a tournament configuration path"
 tournamentUsage :: String
 tournamentUsage =
   "usage: osgt tournament CONFIG --seeds-file PATH --output-dir DIRECTORY"
+
+-- | The files that describe the game to the models writing strategies,
+-- relative to the repository root and in the order they belong in a prompt.
+-- They are the only part of this repository meant for those models.
+promptFiles :: [FilePath]
+promptFiles = ["prompt" </> "api.md", "prompt" </> "Baselines.hs"]
+
+-- | Print the absolute path of every model-facing file, one per line, so the
+-- generation loop can append the files to its prompt. The files come from
+-- this checker's own repository, never from the caller's directory.
+runPromptCommand :: [String] -> IO ()
+runPromptCommand [] = do
+  outcome <- try promptFilePaths
+  case outcome of
+    Left exception -> do
+      hPutStrLn stderr ("osgt prompt failed: " ++ displayException (exception :: SomeException))
+      exitWith (ExitFailure 2)
+    Right paths -> mapM_ putStrLn paths
+runPromptCommand _ = do
+  hPutStrLn stderr promptUsage
+  exitWith (ExitFailure 2)
+
+promptFilePaths :: IO [FilePath]
+promptFilePaths = do
+  root <- findProjectRoot
+  let paths = map (root </>) promptFiles
+  missing <- filterM (fmap not . doesFileExist) paths
+  case missing of
+    [] -> pure paths
+    _ -> ioError (userError ("missing prompt files: " ++ unwords missing))
+
+promptUsage :: String
+promptUsage = "usage: osgt prompt"
 
 runCommand :: Command -> IO ValidationResult
 runCommand command = do

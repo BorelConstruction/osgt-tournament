@@ -14,6 +14,8 @@ data-files:
     test/submission-validation/fixtures/*.hs
 
 extra-source-files:
+    prompt/api.md
+    prompt/Baselines.hs
     validator/runner/Main.hs
 
 source-repository head
@@ -137,6 +139,7 @@ test-suite submission-validation-tests
     , directory >=1.3 && <1.4
     , filepath >=1.4 && <1.6
     , process >=1.6.13 && <1.7
+    , runner-internal
     , temporary >=1.3 && <1.4
     , text >=1.2 && <2.2
   build-tool-depends:
