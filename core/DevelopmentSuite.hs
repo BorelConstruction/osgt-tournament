@@ -1,6 +1,6 @@
 module DevelopmentSuite
   ( DevelopmentMatch (..)
-  , developmentBaselineSetVersion
+  , developmentBaselineSetName
   , developmentBotSeedHex
   , developmentDepthSeedHex
   , developmentMatches
@@ -27,13 +27,11 @@ data DevelopmentMatch = DevelopmentMatch
   }
   deriving (Eq, Show)
 
--- | Names the suite's fixed schedule, seeds, and settings. Version 5 replaced
--- the single depth sampled for each match with a stop decision at every
--- simulate call (randomness format v2). Version 6 adds the limit on simulate
--- calls per run; schedule, seeds, and draws are unchanged, so only runs that
--- reach the limit end differently.
-developmentBaselineSetVersion :: String
-developmentBaselineSetVersion = "development-v6"
+-- | Names the suite's schedule, seeds, and settings. The name has no version
+-- number while the design is still changing; the git commit identifies the
+-- exact suite. Numbering will start at version 1 once the design is settled.
+developmentBaselineSetName :: String
+developmentBaselineSetName = "development"
 
 developmentRepetitionsPerBaseline :: Int
 developmentRepetitionsPerBaseline = 10

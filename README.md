@@ -127,7 +127,7 @@ command reaches match execution:
 cabal run osgt -- baselines path/to/strategy.hs --include-matches
 ```
 
-Development suite `development-v6` always runs all eight public baselines:
+The development suite always runs all seven public baselines:
 
 - `cooperate` always returns `C`.
 - `defect` always returns `D`.
@@ -143,17 +143,18 @@ Development suite `development-v6` always runs all eight public baselines:
 - `punish` simulates its opponent against `cooperate` and returns `D` if the
   opponent would defect there. Otherwise it behaves like `fair`, but simulates
   its opponent against `punish`.
-- `budget_burner` simulates itself against its opponent, so that the chain of
-  self-simulations continues until one of its calls stops, then returns `D`.
 
-These correspond to the baseline table in the project specification. The design
-specification records how each table row was interpreted.
+These correspond to the baseline table in the project specification, except
+that BudgetBurner has been dropped for now. The design specification records
+how each table row was interpreted and why BudgetBurner was dropped.
 
 Each baseline gets ten matches, with the submission always as player A.
 Match IDs are permanently assigned in registry order: `cooperate` uses 1--10,
 `defect` 11--20, `fair` 21--30, `coin_toss` 31--40, `epsilon_naive_fair`
-41--50, `exploit` 51--60, `punish` 61--70, and `budget_burner` 71--80. New
-baselines are appended rather than changing these assignments.
+41--50, `exploit` 51--60, and `punish` 61--70. New baselines are appended
+rather than changing these assignments. While the design is still changing,
+reports name the suite just `development`, with no version number; the git
+commit identifies the exact suite.
 
 The suite uses simulation stop probability `1/5` and these public,
 development-only seeds:
@@ -168,7 +169,7 @@ every call. These seeds and match IDs must not be reused for held-out evaluation
 or the final tournament. The suite also fixes a limit on simulate calls per
 final bot run; reports do not state its value.
 
-A successful response has `status: "ok"`, the baseline-set version, the
+A successful response has `status: "ok"`, the baseline-set name, the
 repetition count, one aggregate per baseline, and diagnostics. It does not
 state the stop probability, the match time limit, or the simulate-call limit,
 because models must not learn them. Joint-action keys always put the submission
@@ -177,7 +178,7 @@ first:
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v6",
+  "baseline_set": "development",
   "settings": {
     "repetitions_per_baseline": 10
   },
@@ -196,7 +197,7 @@ first:
 ```
 
 The example shows the shape of one result item; a successful real response has
-all eight. With `--include-matches`, the top-level `matches` array records the
+all seven. With `--include-matches`, the top-level `matches` array records the
 `baseline`, `repetition`, `match_id`, `submission_action`,
 `baseline_action`, `submission_payoff`, `baseline_payoff`,
 `submission_simulate_calls`, and `baseline_simulate_calls` for every completed

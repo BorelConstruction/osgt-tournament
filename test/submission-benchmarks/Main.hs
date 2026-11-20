@@ -127,7 +127,7 @@ expectedAlwaysDefectReport :: Value
 expectedAlwaysDefectReport =
   object
     [ "status" .= ("ok" :: String)
-    , "baseline_set" .= ("development-v6" :: String)
+    , "baseline_set" .= ("development" :: String)
     , "settings" .= expectedSettings
     , "results"
         -- The always-defect submission never simulates. Against it,
@@ -146,7 +146,6 @@ expectedAlwaysDefectReport =
            , expectedSummary "epsilon_naive_fair" 3 7 16 1.6 7 0.7
            , expectedSummary "exploit" 5 5 20 2 5 0.5
            , expectedSummary "punish" 0 10 10 1 10 1
-           , expectedSummary "budget_burner" 0 10 10 1 10 1
            ]
     , "diagnostics" .= ([] :: [String])
     ]
@@ -356,7 +355,7 @@ assertFailureReport expectedStatus expectedExitCode expectedPhase result = do
   assertEqual "failure exit code" expectedExitCode (commandExitCode result)
   report <- requireObject "baseline report" (commandValue result)
   assertField "failure status" "status" (String expectedStatus) report
-  assertField "baseline set" "baseline_set" (String "development-v6") report
+  assertField "baseline set" "baseline_set" (String "development") report
   assertField "fixed settings" "settings" expectedSettings report
   diagnostics <- requireArrayField "diagnostics" report
   assertTrue "failed baseline evaluation returned no diagnostics" (not (null diagnostics))

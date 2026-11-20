@@ -24,7 +24,7 @@ import qualified Data.List as List
 import Data.Maybe (mapMaybe)
 import DevelopmentSuite
   ( DevelopmentMatch (..)
-  , developmentBaselineSetVersion
+  , developmentBaselineSetName
   , developmentMatches
   , developmentRepetitionsPerBaseline
   )
@@ -678,7 +678,7 @@ instance ToJSON BaselineReport where
   toJSON BaselineReport {reportStatus, reportResults, reportDiagnostics, reportFailure, reportMatches} =
     object
       ( [ "status" .= benchmarkStatusText reportStatus
-        , "baseline_set" .= developmentBaselineSetVersion
+        , "baseline_set" .= developmentBaselineSetName
         , "settings"
             .= object
               [ "repetitions_per_baseline" .= developmentRepetitionsPerBaseline

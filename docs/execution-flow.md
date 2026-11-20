@@ -4,7 +4,7 @@
 
 The submitted-file CLI is `osgt`. This document covers its two development
 command paths: `validate`, which only checks source and types, and
-`baselines`, which compiles and runs the bot in the fixed `development-v6`
+`baselines`, which compiles and runs the bot in the fixed `development`
 suite. The third command, `tournament`, applies the same preflight and
 restricted compilation to many strategies; the README and Section 31 of the
 design specification describe it. The separate `osgt-example` executable runs the two
@@ -68,7 +68,7 @@ module name, export, and type without evaluating the value
 | Known-good probe | Only after a nonzero submission compile, in the same mode | Only after a nonzero submission compile, in the same mode |
 | Compile runner | No | Yes |
 | Link executable | No | Yes |
-| Execute submitted bot | Never | In up to 80 match children: one final player-A call per match, plus any calls made by nested simulations |
+| Execute submitted bot | Never | In up to 70 match children: one final player-A call per match, plus any calls made by nested simulations |
 
 The individual tool and compiler invocations are:
 
@@ -153,13 +153,13 @@ bound, not a filesystem, network, or CPU security sandbox.
 
 ### What a match does
 
-`developmentMatches` is a fixed list of 80 `DevelopmentMatch` values: ten each
+`developmentMatches` is a fixed list of 70 `DevelopmentMatch` values: ten each
 against `cooperate`, `defect`, `fair`, `coin_toss`, `epsilon_naive_fair`,
-`exploit`, `punish`, and `budget_burner`, with stable match IDs 1 through 80.
+`exploit`, and `punish`, with stable match IDs 1 through 70.
 The suite fixes the simulation stop probability at `1/5`, limits each final bot
 run to a fixed number of simulate calls, and uses public development seeds
-([`DevelopmentSuite.hs`](../core/DevelopmentSuite.hs#L23-L98),
-[`Baselines.hs`](../core/Baselines.hs#L23-L152)).
+([`DevelopmentSuite.hs`](../core/DevelopmentSuite.hs#L23-L96),
+[`Baselines.hs`](../core/Baselines.hs#L22-L135)).
 
 Inside the child, `finalRunSetup` derives a stop seed and a bot seed for each
 of the positions A and B from the match ID. The child runs the submission as
@@ -308,7 +308,7 @@ cabal run osgt -- baselines test/submission-validation/fixtures/accept-always-co
    `ChildMatchResult` with those six values, and `normalizeMatch` creates a
    `MatchRecord` for `Cooperate`, repetition 1, ID 1, actions `C/C`, payoffs
    `2/2`, and no simulate calls on either side.
-5. The same executable is started afresh for the remaining 79 plan values. With
+5. The same executable is started afresh for the remaining 69 plan values. With
    the current fixed seeds, the final summaries are:
 
 | Baseline | Completed joint actions | Submission payoff | Baseline payoff |
@@ -320,18 +320,17 @@ cabal run osgt -- baselines test/submission-validation/fixtures/accept-always-co
 | `epsilon_naive_fair` | `CC = 10` | total 20, mean 2 | total 20, mean 2 |
 | `exploit` | `CC = 2`, `CD = 8` | total 4, mean 0.4 | total 28, mean 2.8 |
 | `punish` | `CC = 10` | total 20, mean 2 | total 20, mean 2 |
-| `budget_burner` | `CD = 10` | total 0, mean 0 | total 30, mean 3 |
 
-All eight summaries have ten submission cooperations and zero defections.
+All seven summaries have ten submission cooperations and zero defections.
 `fair`, `epsilon_naive_fair`, and `punish` also cooperate because each
 simulation either observes this bot's `C` or stops, and a stopped simulation
 gives the cooperative fallback. `exploit` defects in the eight matches where
 its test simulation runs, because the submission would cooperate with
 `defect`; in the two matches where that simulation stops, it mirrors the
-submission and cooperates. `budget_burner` always defects. The in-memory
-result is a `BaselineReport` with `BenchmarkOk`, eight `BaselineSummary`
-values, empty diagnostics, no failure, and `Just` 80 raw records. JSON
-encoding adds `development-v6` and the fixed settings, and
+submission and cooperates. The in-memory
+result is a `BaselineReport` with `BenchmarkOk`, seven `BaselineSummary`
+values, empty diagnostics, no failure, and `Just` 70 raw records. JSON
+encoding adds the suite name `development` and the fixed settings, and
 `benchmarkExitCode` returns 0.
 
 If the submission instead fails the object-code compile, the ordinary path runs

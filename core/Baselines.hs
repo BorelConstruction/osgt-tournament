@@ -11,7 +11,6 @@ module Baselines
   , epsilonNaiveFairDenominator
   , exploitBot
   , punishBot
-  , budgetBurnerBot
   ) where
 
 import Game (Action (C, D))
@@ -28,7 +27,6 @@ data BaselineName
   | EpsilonNaiveFair
   | Exploit
   | Punish
-  | BudgetBurner
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 -- | A named repository-provided bot available to the baseline runner.
@@ -45,7 +43,6 @@ baselineNameText CoinToss = "coin_toss"
 baselineNameText EpsilonNaiveFair = "epsilon_naive_fair"
 baselineNameText Exploit = "exploit"
 baselineNameText Punish = "punish"
-baselineNameText BudgetBurner = "budget_burner"
 
 -- | The order is part of the development suite's stable match schedule.
 -- Append new baselines rather than reordering existing entries.
@@ -58,7 +55,6 @@ baselines =
   , Baseline EpsilonNaiveFair epsilonNaiveFairBot
   , Baseline Exploit exploitBot
   , Baseline Punish punishBot
-  , Baseline BudgetBurner budgetBurnerBot
   ]
 
 cooperateBot :: Bot
@@ -128,19 +124,6 @@ punishBot = bot $ \opponent -> do
   case responseToCooperator of
     Just D -> pure D
     _ -> mirrorAs punishBot opponent
-
--- | Simulate itself until a simulation stops, then defect.
---
--- Each copy simulates another copy against the opponent, so the chain of
--- self-simulations ends only when one of its calls stops. It never runs the
--- opponent's code and ignores every result. This bot was written to spend the
--- whole of a match's sampled depth. Simulations now stop call by call, so
--- there is no such budget, and the chain is only as long as any other
--- one-call-per-level chain.
-budgetBurnerBot :: Bot
-budgetBurnerBot = bot $ \opponent -> do
-  _ <- simulate budgetBurnerBot opponent
-  pure D
 
 -- | Simulate the opponent against the given bot, normally the caller itself,
 -- and copy its action. Cooperate when the simulation stops.

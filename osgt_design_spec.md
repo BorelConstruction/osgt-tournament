@@ -373,7 +373,7 @@ simulate calls. The count includes calls made inside simulations, so a bot
 whose simulations multiply also ends the runs of bots that simulate it, as a
 timeout would.
 
-The development suite uses `L = 100000` (`development-v6`). That is far above
+The development suite uses `L = 100000`. That is far above
 what any strategy whose simulations do not multiply needs: a chain of
 simulations makes four calls on average at `p = 1/5`. Like `p` and the time
 limits, the value is not reported to models; `baselines` names the run that
@@ -407,8 +407,7 @@ Values:
 - **Development (`baselines`):** 256 MB per match process, which holds both
   runs one after the other. A strategy that does not hoard memory needs a small
   fraction of that. Like the time limit, the value is not reported to models;
-  the diagnostic names the run but not the cap. It is a property of the runner,
-  as the timeout is, so it does not change the suite's version.
+  the diagnostic names the run but not the cap.
 - **Tournament:** the configuration states the cap
   (`run_memory_limit_megabytes`, at least 32, so that GHC's allocation area
   fits). It applies to the process of each final bot run.
@@ -421,8 +420,9 @@ still has no CPU limit beyond the wall clock.
 
 ## 9. Development Baselines
 
-Development baseline set `development-v6` is fixed and visible. It contains
-the baseline strategies in the project specification's table:
+The development baseline set, named `development`, is fixed and visible. It
+contains the baseline strategies in the project specification's table, except
+BudgetBurner, which was dropped on 2026-11-19 (see below):
 
 | Public name | Specification name | Behavior |
 | --- | --- | --- |
@@ -433,7 +433,6 @@ the baseline strategies in the project specification's table:
 | `epsilon_naive_fair` | ε-naive FairBot | Use `uniform 10`; return `C` for zero. Otherwise simulate the opponent against `epsilon_naive_fair`; copy `Just action` and return `C` for `Nothing`. |
 | `exploit` | ExploitBot | Simulate the opponent against `defect`; return `D` for `Just C`. Otherwise simulate the opponent against `exploit`; copy `Just action` and return `C` for `Nothing`. |
 | `punish` | PunisherBot | Simulate the opponent against `cooperate`; return `D` for `Just D`. Otherwise simulate the opponent against `punish`; copy `Just action` and return `C` for `Nothing`. |
-| `budget_burner` | BudgetBurner | Simulate `budget_burner` against the opponent, ignore the result, and return `D`. |
 
 The following choices interpret the project specification's table:
 
@@ -457,14 +456,17 @@ The following choices interpret the project specification's table:
   not specify PunisherBot's other branch. Both bots mirror otherwise.
 - "Mirror" always means simulating the opponent against the acting bot itself,
   as `fair` does, and copying the result.
-- `budget_burner` simulates itself against the opponent, one call per level,
-  until a call stops, and never runs the opponent's code. Through version 4
-  this spent the whole of the match's sampled depth, the budget its name
-  refers to. With a stop at every call there is no such budget: its chain
-  ends like any other one-call-per-level chain, after (1 − p)/p calls that run
-  on average. What BudgetBurner should test under per-call stops is an open
-  decision. One option is to simulate itself twice per call, so that its own
-  run and every run that simulates it usually never finish.
+- BudgetBurner was dropped on 2026-11-19. As `budget_burner`, it simulated
+  itself against the opponent, one call per level, ignored the result, and
+  returned `D`, so it never ran the opponent's code. Through version 4 this
+  spent the whole of the match's sampled depth, the budget its name refers to.
+  With a stop at every call there is no such budget, and to a submission it
+  behaved exactly like `defect`. Making it burn more would not help. With two
+  self-simulations per call it would usually exceed the simulate-call limit on
+  its own, and because `baselines` stops at the first failure, every
+  submission would fail. Burning just under the limit would tie a baseline to
+  a value that models must not learn. Its block of match IDs, 71--80, was the
+  last one, so no other match changed.
 - Every simulating baseline returns `C` when a simulation returns `Nothing`,
   as `fair` already did. A copy of a simulating baseline whose call stops
   therefore cooperates with `defect` and looks exploitable, so `exploit`
@@ -505,7 +507,10 @@ stop decision at every simulate call (Section 8.5) and keeps the schedule,
 seeds, match IDs, and `p`; its results differ from version 4. Version 6 adds
 the limit of 100,000 simulate calls per final bot run (Section 8.6). Stop
 decisions and draws are unchanged, so only a run that reaches the limit ends
-differently. The suite uses `p = 1/5` and permanent match-ID blocks:
+differently. On 2026-11-19 `budget_burner` was dropped and the suite was
+renamed `development`: it has no version number while the design is still
+changing (Section 17.5), and numbering will start again at 1 once the design is
+settled. The suite uses `p = 1/5` and permanent match-ID blocks:
 
 | Baseline | Match IDs |
 | --- | ---: |
@@ -516,7 +521,6 @@ differently. The suite uses `p = 1/5` and permanent match-ID blocks:
 | `epsilon_naive_fair` | 41--50 |
 | `exploit` | 51--60 |
 | `punish` | 61--70 |
-| `budget_burner` | 71--80 |
 
 The development depth master seed is
 `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` and
@@ -678,12 +682,12 @@ Validation should be deterministic where possible.
 `cabal run osgt -- baselines PATH` always returns exactly one JSON object. It has
 no human-output mode and no `--json` flag. Successful output uses this aggregate
 shape (one `results` item is shown here; a real successful response contains all
-eight):
+seven):
 
 ```json
 {
   "status": "ok",
-  "baseline_set": "development-v6",
+  "baseline_set": "development",
   "settings": {
     "repetitions_per_baseline": 10
   },
@@ -821,8 +825,9 @@ SplitMix64 generator that chose the match's single depth.
 The different labels ensure that the four calculations have different inputs.
 Keep these exact labels and byte rules unchanged for old matches
 to produce the same results. If we change a label, the ID encoding, the way we
-read the HMAC result, or a random-number algorithm, we must use a new randomness
-version and clearly record the change.
+read the HMAC result, or a random-number algorithm, we must clearly record the
+change. Once the design is settled, such a change also needs a new randomness
+version (Section 17.5).
 
 ### 17.3 How the runner uses the random values
 
@@ -889,11 +894,19 @@ Save the following non-secret information with the experiment:
 - simulation stop probability;
 - prompt version;
 - scaffold version;
-- baseline-set version;
+- baseline-set name;
 - Haskell compiler version;
 - package/dependency versions;
 - randomness-format version;
 - git commit hashes for both repositories.
+
+While the design is still changing (decided 2026-11-19), the development
+suite's name carries no version number, and the randomness-format version and
+the runner protocol tags (`OSGT_RUN_REQUEST_V3`, `OSGT_RUN_V3`,
+`OSGT_MATCH_V4`) keep their current values when what they name changes. Nothing has been run that needs to be
+reproduced, and bumping them made the real changes harder to trace. Until we
+agree that the design is settled, the git commit hash identifies the exact
+code.
 
 The private archive also contains the two master seeds. `MatchResult` contains
 the actions and payoffs. The tournament log stores the public match ID beside
@@ -1276,7 +1289,7 @@ cabal run osgt -- baselines PATH [--include-matches]
 ```
 
 It always emits one JSON object and always runs the complete
-`development-v6` registry described in Section 9. There is no `--json` flag,
+`development` registry described in Section 9. There is no `--json` flag,
 human-output mode, baseline selector, or option for changing repetitions,
 randomness, depth, or limits. The fixed submission-compilation timeout is 30
 seconds, as is the timeout for each runner compiler or linker invocation. Each
@@ -1306,7 +1319,7 @@ submission with the runner's broader package access; it can only link the
 already restricted interface and object. The submission is compiled once for
 the entire suite.
 
-The command starts a fresh child process of that executable for each of the 80
+The command starts a fresh child process of that executable for each of the 70
 planned matches. The child performs the submission's run and then the
 baseline's run with `Match.runFinalBot`, so it can report which run went over
 the simulate-call limit or the memory limit. A compilation, link, protocol,

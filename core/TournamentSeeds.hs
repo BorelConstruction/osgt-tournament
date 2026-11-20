@@ -127,10 +127,12 @@ derive master label (MatchId identifier) =
 -- | Names the randomness rules in force: the derivation labels and byte rules
 -- below, the stop and bot generators, the rule that every simulate call takes
 -- its run's next stop decision, and the rule that simulations share their
--- caller's random values. Results are comparable only between runs with the
--- same version, so any change to these rules must also change this value
--- (design specification, Section 17.2). Version 2 replaced version 1's single
--- geometric depth per match with a stop decision at every simulate call.
+-- caller's random values. Results are comparable only between runs that use
+-- the same rules. While the design is still changing, a rule change keeps this
+-- value and the git commit identifies the rules; once the design is settled,
+-- any rule change must also change this value (design specification, Sections
+-- 17.2 and 17.5). Version 2 replaced version 1's single geometric depth per
+-- match with a stop decision at every simulate call.
 randomnessFormatVersion :: String
 randomnessFormatVersion = "v2"
 

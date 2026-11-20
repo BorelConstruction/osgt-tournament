@@ -5,7 +5,6 @@ import Baselines
   , BaselineName (..)
   , baselineNameText
   , baselines
-  , budgetBurnerBot
   , coinTossBot
   , cooperateBot
   , defectBot
@@ -28,7 +27,7 @@ import Data.Ratio (denominator, numerator, (%))
 import Game (Action (C, D))
 import Numeric (showHex)
 import Simulation (BotRunResult (..), StopDecisions (..), runBot)
-import Strategy (Bot, bot)
+import Strategy (Bot)
 import TournamentSeeds (parseBotSeedHex, parseStopSeedHex)
 
 runBaselineTests :: IO ()
@@ -40,7 +39,6 @@ runBaselineTests = do
   testEpsilonNaiveFairBot
   testExploitBot
   testPunishBot
-  testBudgetBurnerBot
   testOutcomesThatDoNotDependOnStops
   testHeadToHeadAgainstReference
 
@@ -57,7 +55,6 @@ testRegistry = do
     , EpsilonNaiveFair
     , Exploit
     , Punish
-    , BudgetBurner
     ]
     names
   assertEqual
@@ -73,7 +70,6 @@ testRegistry = do
     , "epsilon_naive_fair"
     , "exploit"
     , "punish"
-    , "budget_burner"
     ]
     labels
   assertEqual
@@ -193,31 +189,6 @@ testPunishBot = do
   assertEqual "PunishBot defects against ExploitBot" D punishesExploiter
   assertEqual "PunishBot cooperates with itself" C mutualAction
 
-testBudgetBurnerBot :: IO ()
-testBudgetBurnerBot = do
-  forM_ [0 .. 5] $ \count -> do
-    result <-
-      runBot
-        callLimit
-        (StopDecisions (replicate count False ++ [True]))
-        zeroGenerator
-        budgetBurnerBot
-        cooperateBot
-    assertEqual
-      ("BudgetBurner defects after " ++ show count ++ " self-simulations")
-      D
-      (botRunAction result)
-    assertEqual
-      "BudgetBurner's chain takes one decision per call"
-      []
-      (remainingStops result)
-  ignoresOpponent <- runWithStops (calls 5) zeroGenerator budgetBurnerBot failingBot
-  assertEqual "BudgetBurner never runs its opponent" D ignoresOpponent
-  -- The self-simulation chain makes one call per level, so even an unusually
-  -- long chain finishes quickly.
-  longChain <- runWithStops (calls 10000) zeroGenerator budgetBurnerBot cooperateBot
-  assertEqual "BudgetBurner finishes a long chain" D longChain
-
 -- | Outcomes fixed for every stop stream and every bot generator: the
 -- constant bots, and mutual cooperation among the baselines that never defect
 -- first. These are the head-to-head results that the stop decisions cannot
@@ -240,7 +211,7 @@ testOutcomesThatDoNotDependOnStops =
   where
     fixedOutcomes =
       [ (constant, opponent, action)
-      | (constant, action) <- [(Cooperate, C), (Defect, D), (BudgetBurner, D)]
+      | (constant, action) <- [(Cooperate, C), (Defect, D)]
       , opponent <- [minBound .. maxBound]
       ]
         ++ [ (self, opponent, C)
@@ -322,10 +293,6 @@ referenceAction stops self opponent generator =
       case simulateReference opponent Cooperate stops generator of
         (Just D, laterStops, next) -> (D, laterStops, next)
         (_, laterStops, next) -> mirror laterStops next
-    BudgetBurner ->
-      let (_, laterStops, next) =
-            simulateReference BudgetBurner opponent stops generator
-       in (D, laterStops, next)
   where
     simulateReference _ _ [] _ =
       error "the reference ran out of stop decisions"
@@ -398,9 +365,6 @@ remainingStops :: BotRunResult -> [Bool]
 remainingStops result =
   case botRunRemainingStops result of
     StopDecisions stops -> stops
-
-failingBot :: Bot
-failingBot = bot (\_ -> error "the opponent was run")
 
 zeroGenerator :: BotGenerator
 zeroGenerator = generatorFromHex (replicate 64 '0')
