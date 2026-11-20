@@ -9,7 +9,8 @@ module TournamentChild
   ) where
 
 import Control.Exception
-  ( IOException
+  ( AsyncException (HeapOverflow, StackOverflow)
+  , IOException
   , SomeException
   , displayException
   , evaluate
@@ -55,12 +56,14 @@ data RunRequest = RunRequest
 -- holds a master seed. Using standard input keeps the seeds out of the
 -- process's argument list (which can be read by other programs).
 --
--- Response: @OSGT_RUN_V2 ok C CALLS@ or @OSGT_RUN_V2 ok D CALLS@ for a
+-- Response: @OSGT_RUN_V3 ok C CALLS@ or @OSGT_RUN_V3 ok D CALLS@ for a
 -- returned action, where CALLS is the run's number of simulate calls;
--- @OSGT_RUN_V2 simulation_limit CALLS@ when the run went over its
+-- @OSGT_RUN_V3 simulation_limit CALLS@ when the run went over its
 -- simulate-call limit, where CALLS includes the call that ended it;
--- @OSGT_RUN_V2 error MESSAGE@ when bot code threw an exception; and
--- @OSGT_RUN_V2 bad_request MESSAGE@ when the request itself was invalid, which
+-- @OSGT_RUN_V3 memory_limit@ when the run's heap went over the cap set when
+-- the runner was linked, or its stack overflowed;
+-- @OSGT_RUN_V3 error MESSAGE@ when bot code threw an exception; and
+-- @OSGT_RUN_V3 bad_request MESSAGE@ when the request itself was invalid, which
 -- the parent treats as a failure of the tournament, not of a bot.
 runTournamentChild :: [Bot] -> IO ()
 runTournamentChild participants = do
@@ -137,10 +140,10 @@ parseRequest participantCount line =
         _ -> Left "invalid stop probability"
 
 -- | Run the requested bot and describe the outcome. A run that goes over its
--- simulate-call limit gets its own response. Any other exception raised while
--- the bot chooses its action, including one raised by a bot it simulates,
--- becomes an @error@ response, so the parent can tell a failed bot run from a
--- broken runner.
+-- simulate-call limit or its memory limit gets its own response. Any other
+-- exception raised while the bot chooses its action, including one raised by
+-- a bot it simulates, becomes an @error@ response, so the parent can tell a
+-- failed bot run from a broken runner.
 performRun :: [Bot] -> RunRequest -> IO String
 performRun participants request = do
   outcome <-
@@ -154,17 +157,32 @@ performRun participants request = do
     Right result ->
       pure
         ( unwords
-            [ "OSGT_RUN_V2 ok"
+            [ responseTag ++ " ok"
             , actionCode (finalRunAction result)
             , show (finalRunSimulateCalls result)
             ]
         )
     Left exception
       | Just (SimulateCallLimitExceeded calls) <- fromException exception ->
-          pure ("OSGT_RUN_V2 simulation_limit " ++ show calls)
+          pure (responseTag ++ " simulation_limit " ++ show calls)
+      | isMemoryExhaustion exception ->
+          pure (responseTag ++ " memory_limit")
       | otherwise -> do
           message <- describeException exception
-          pure ("OSGT_RUN_V2 error " ++ message)
+          pure (responseTag ++ " error " ++ message)
+
+-- | GHC's runtime throws 'HeapOverflow' to the main thread when the heap goes
+-- over the cap set when the runner was linked. A stack overflow also counts as
+-- running out of memory.
+isMemoryExhaustion :: SomeException -> Bool
+isMemoryExhaustion exception =
+  case fromException exception of
+    Just HeapOverflow -> True
+    Just StackOverflow -> True
+    _ -> False
+
+responseTag :: String
+responseTag = "OSGT_RUN_V3"
 
 -- | Turn an exception into one line of at most 'messageCharacterLimit'
 -- characters. Submitted code chose the exception, so producing its text may
@@ -199,7 +217,7 @@ messageCharacterLimit :: Int
 messageCharacterLimit = 500
 
 badRequest :: String -> String
-badRequest message = "OSGT_RUN_V2 bad_request " ++ message
+badRequest message = responseTag ++ " bad_request " ++ message
 
 actionCode :: Action -> String
 actionCode C = "C"

@@ -77,6 +77,8 @@ runAllTests = do
     testRuntimeFailure context
   runNamed "stops at the first run over the simulate-call limit" $
     testSimulationLimit context
+  runNamed "stops at the first run over the memory limit" $
+    testMemoryLimit context
   runNamed "times out the first non-terminating match" $
     testMatchTimeout context
   forM_ forbiddenOptions $ \arguments ->
@@ -149,11 +151,12 @@ expectedAlwaysDefectReport =
     , "diagnostics" .= ([] :: [String])
     ]
 
+-- | The report states the repetition count but not the stop probability, the
+-- match time limit, or the simulate-call limit, which models must not learn.
 expectedSettings :: Value
 expectedSettings =
   object
     [ "repetitions_per_baseline" .= (10 :: Int)
-    , "simulation_depth_stop_probability" .= ("1/5" :: String)
     ]
 
 expectedSummary
@@ -285,6 +288,30 @@ testSimulationLimit context = do
   assertEmptyResults report
   assertField "no match completed" "matches" (toJSON ([] :: [Value])) report
 
+-- The fixture keeps an endless list alive, so the submission's run in the
+-- first match reaches the heap cap well before the match time limit. The
+-- report names the run but not the cap.
+testMemoryLimit :: TestContext -> IO ()
+testMemoryLimit context = do
+  source <- fixturePath "memory-limit.hs"
+  result <- runBaselines context Nothing source ["--include-matches"]
+  report <- assertFailureReport "memory_limit" (ExitFailure 2) "match" result
+  failure <- requireObjectField "failure" report
+  assertFields
+    "memory limit context"
+    [ ("baseline", String "cooperate")
+    , ("repetition", toJSON (1 :: Int))
+    , ("match_id", toJSON (1 :: Int))
+    ]
+    failure
+  assertField
+    "the diagnostic names the run that went over the limit"
+    "diagnostics"
+    (toJSON ["the submission's run exceeded the memory limit" :: Text])
+    report
+  assertEmptyResults report
+  assertField "no match completed" "matches" (toJSON ([] :: [Value])) report
+
 testMatchTimeout :: TestContext -> IO ()
 testMatchTimeout context = do
   source <- fixturePath "timeout.hs"
@@ -300,6 +327,16 @@ testMatchTimeout context = do
     failure
   assertEmptyResults report
   assertField "completed timeout matches" "matches" (toJSON ([] :: [Value])) report
+  diagnostics <- requireArrayField "diagnostics" report
+  assertTrue
+    "the timeout diagnostic is reported"
+    (String "baseline match exceeded the time limit" `elem` diagnostics)
+  assertTrue
+    "no diagnostic states the length of the time limit"
+    (not (any mentionsSeconds diagnostics))
+  where
+    mentionsSeconds (String text) = "second" `Text.isInfixOf` Text.toLower text
+    mentionsSeconds _ = False
 
 testForbiddenOption :: TestContext -> [String] -> IO ()
 testForbiddenOption context optionArguments = do

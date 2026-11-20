@@ -39,6 +39,8 @@ data TournamentConfig = TournamentConfig
   , configIncludeSelfPlay :: !Bool
   , -- | Wall-clock limit for one final bot run, including process start-up.
     configRunTimeoutSeconds :: !Int
+  , -- | Heap cap of the process that performs one final bot run.
+    configRunMemoryLimitMegabytes :: !Int
   , -- | Strategies in configuration order, which fixes the match list.
     configStrategies :: [StrategyEntry]
   }
@@ -57,6 +59,7 @@ data RawConfig = RawConfig
   , rawSimulateCallLimit :: Int
   , rawIncludeSelfPlay :: Bool
   , rawRunTimeoutSeconds :: Int
+  , rawRunMemoryLimitMegabytes :: Int
   , rawStrategies :: [(String, FilePath)]
   }
 
@@ -91,6 +94,7 @@ readTournamentConfig configPath = do
                       , configSimulateCallLimit = rawSimulateCallLimit raw
                       , configIncludeSelfPlay = rawIncludeSelfPlay raw
                       , configRunTimeoutSeconds = rawRunTimeoutSeconds raw
+                      , configRunMemoryLimitMegabytes = rawRunMemoryLimitMegabytes raw
                       , configStrategies =
                           [ StrategyEntry
                               { strategyId = identifier
@@ -113,6 +117,7 @@ parseRawConfig =
       , "simulate_call_limit"
       , "include_self_play"
       , "run_timeout_seconds"
+      , "run_memory_limit_megabytes"
       , "strategies"
       ]
       fields
@@ -123,6 +128,7 @@ parseRawConfig =
       <*> fields .: "simulate_call_limit"
       <*> fields .: "include_self_play"
       <*> fields .: "run_timeout_seconds"
+      <*> fields .: "run_memory_limit_megabytes"
       <*> mapM parseStrategy strategyValues
 
 parseStrategy :: Value -> Parser (String, FilePath)
@@ -152,6 +158,13 @@ checkRawConfig raw
   | rawRunTimeoutSeconds raw < 1
       || rawRunTimeoutSeconds raw > maxBound `div` 1000000 =
       Left "run_timeout_seconds must be a positive whole number"
+  -- GHC's runtime needs room for its allocation area, so very small caps
+  -- would fail every run rather than limit it.
+  | rawRunMemoryLimitMegabytes raw < minimumRunMemoryLimitMegabytes =
+      Left
+        ( "run_memory_limit_megabytes must be at least "
+            ++ show minimumRunMemoryLimitMegabytes
+        )
   | null identifiers =
       Left "strategies must list at least one strategy"
   | not (rawIncludeSelfPlay raw) && length identifiers < 2 =
@@ -166,6 +179,9 @@ checkRawConfig raw
   | otherwise = parseProbability (rawStopProbability raw)
   where
     identifiers = map fst (rawStrategies raw)
+
+minimumRunMemoryLimitMegabytes :: Int
+minimumRunMemoryLimitMegabytes = 32
 
 validIdentifier :: String -> Bool
 validIdentifier identifier =

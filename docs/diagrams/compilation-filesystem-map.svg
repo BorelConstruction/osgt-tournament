@@ -189,7 +189,7 @@
 <text xml:space="preserve" text-anchor="start" x="396.62" y="-2530.83" font-family="Arial" font-size="10.00" fill="#172033">Repository&#45;controlled child entry point. Imports </text>
 <text xml:space="preserve" text-anchor="start" x="602.88" y="-2530.83" font-family="Consolas" font-size="10.00" fill="#172033">Submission</text>
 <text xml:space="preserve" text-anchor="start" x="655.38" y="-2530.83" font-family="Arial" font-size="10.00" fill="#172033"> plus private runner modules; reads baseline/match argv and prints </text>
-<text xml:space="preserve" text-anchor="start" x="947.88" y="-2530.83" font-family="Consolas" font-size="10.00" fill="#172033">OSGT_MATCH_V3 ...</text>
+<text xml:space="preserve" text-anchor="start" x="947.88" y="-2530.83" font-family="Consolas" font-size="10.00" fill="#172033">OSGT_MATCH_V4 ...</text>
 <text xml:space="preserve" text-anchor="start" x="1037.12" y="-2530.83" font-family="Arial" font-size="10.00" fill="#172033">.</text>
 <polygon fill="none" stroke="#7c99af" points="23.88,-2497.33 23.88,-2521.33 298.38,-2521.33 298.38,-2497.33 23.88,-2497.33"/>
 <text xml:space="preserve" text-anchor="start" x="29.88" y="-2507.08" font-family="Consolas" font-size="10.00" fill="#172033">|&#45;&#45; dist&#45;newstyle\packagedb\ghc&#45;9.10.3\</text>

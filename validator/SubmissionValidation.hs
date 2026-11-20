@@ -19,6 +19,8 @@ module SubmissionValidation
   , runCapturedProcessWithInput
   , runCompiler
   , runnerCompilerArguments
+  , runnerMemoryLimitArguments
+  , heapExhaustedExitCode
   , sanitizedEnvironment
   , submissionWrapperSource
   , validateSubmission
@@ -656,6 +658,21 @@ compilerModeArguments (ObjectCodeForUnit unitId) =
 
 -- | Expose the exact package units needed by a runner's Main. These arguments
 -- include runner-internal and must never be used to compile submission source.
+-- | Link options that cap the heap of every process started from a runner
+-- executable at the given number of megabytes. When a bot run would go over
+-- the cap, GHC's runtime throws 'HeapOverflow' to the main thread, and the
+-- runner reports the run as over the memory limit. The cap covers stack
+-- chunks too, because GHC allocates them on the heap.
+runnerMemoryLimitArguments :: Int -> [String]
+runnerMemoryLimitArguments megabytes =
+  ["-with-rtsopts=-M" ++ show megabytes ++ "m"]
+
+-- | The exit code of a GHC program whose heap ran out without the program
+-- handling 'HeapOverflow', for example because the memory stayed reachable
+-- while it tried to report the failure.
+heapExhaustedExitCode :: Int
+heapExhaustedExitCode = 251
+
 runnerCompilerArguments :: Toolchain -> [String]
 runnerCompilerArguments Toolchain {toolchainStorePackageDb, toolchainLocalPackageDb, toolchainBaseUnitId, toolchainApiUnitId, toolchainRunnerUnitId} =
   [ "-package-env=-" -- Do not read a "package environment file"

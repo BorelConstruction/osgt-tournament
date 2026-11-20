@@ -75,6 +75,7 @@ testFailedRunsScoreAsDefection = do
     failures =
       [ RunRaisedException "message"
       , RunExceededSimulateCalls
+      , RunExceededMemory
       , RunTimedOut
       , RunCrashed (-9) "killed"
       ]
@@ -86,19 +87,21 @@ testStrategySummaries = do
         , completed 2 0 0 (RunCompleted C) (RunCompleted D)
         , completed 3 1 1 (RunFailed (RunRaisedException "boom")) (RunFailed (RunCrashed 1 ""))
         , completed 4 0 1 (RunFailed RunExceededSimulateCalls) (RunCompleted C)
+        , completed 5 1 0 (RunFailed RunExceededMemory) (RunCompleted D)
         ]
   case summarizeStrategies 3 matches of
     [first, second, unused] -> do
       assertEqual
         "strategy 0 summary"
         StrategySummary
-          { summaryMatches = 3
-          , summaryRuns = 4
-          , summaryTotalPayoff = 9 % 2
+          { summaryMatches = 4
+          , summaryRuns = 5
+          , summaryTotalPayoff = 11 % 2
           , summaryCooperatedRuns = 2
-          , summaryDefectedRuns = 1
+          , summaryDefectedRuns = 2
           , summaryErrorRuns = 0
           , summarySimulationLimitRuns = 1
+          , summaryMemoryLimitRuns = 0
           , summaryTimeoutRuns = 0
           , summaryCrashedRuns = 0
           }
@@ -106,13 +109,14 @@ testStrategySummaries = do
       assertEqual
         "strategy 1 summary"
         StrategySummary
-          { summaryMatches = 3
-          , summaryRuns = 4
-          , summaryTotalPayoff = 4
+          { summaryMatches = 4
+          , summaryRuns = 5
+          , summaryTotalPayoff = 5
           , summaryCooperatedRuns = 1
           , summaryDefectedRuns = 0
           , summaryErrorRuns = 1
           , summarySimulationLimitRuns = 0
+          , summaryMemoryLimitRuns = 1
           , summaryTimeoutRuns = 1
           , summaryCrashedRuns = 1
           }

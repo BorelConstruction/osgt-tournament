@@ -22,13 +22,11 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.ByteString.Lazy (ByteString)
 import qualified Data.List as List
 import Data.Maybe (mapMaybe)
-import Data.Ratio (denominator, numerator)
 import DevelopmentSuite
   ( DevelopmentMatch (..)
   , developmentBaselineSetVersion
   , developmentMatches
   , developmentRepetitionsPerBaseline
-  , developmentSimulationDepthStopProbability
   )
 import Game (Action (C, D))
 import SubmissionValidation
@@ -42,9 +40,11 @@ import SubmissionValidation
   , classifyCompilation
   , compilerDiagnostics
   , prepareSubmission
+  , heapExhaustedExitCode
   , runCapturedProcess
   , runCompiler
   , runnerCompilerArguments
+  , runnerMemoryLimitArguments
   , sanitizedEnvironment
   , submissionWrapperSource
   )
@@ -61,6 +61,7 @@ data BenchmarkStatus
   | BenchmarkLinkError
   | BenchmarkRuntimeError
   | BenchmarkSimulationLimit
+  | BenchmarkMemoryLimit
   | BenchmarkTimeout
   | BenchmarkError
   deriving (Eq, Show)
@@ -126,10 +127,11 @@ data ChildMatchResult = ChildMatchResult
   }
 
 -- | What the runner reported for one match: its result, or which of its two
--- final bot runs went over the simulate-call limit.
+-- final bot runs went over the simulate-call limit or the memory limit.
 data ChildOutcome
   = ChildCompleted ChildMatchResult
   | ChildReachedSimulateCallLimit LimitedRun
+  | ChildReachedMemoryLimit LimitedRun
 
 data LimitedRun
   = SubmissionRun
@@ -140,6 +142,14 @@ compileTimeoutSeconds = 30
 
 matchTimeoutSeconds :: Int
 matchTimeoutSeconds = 5
+
+-- | The heap cap of every match process, in megabytes. A strategy that does
+-- not hoard memory needs a small fraction of it. A run that keeps an endless
+-- structure alive reaches it in about a second and a half, well within the
+-- match time limit. Like the time limit, model-facing output does not state
+-- it.
+matchMemoryLimitMegabytes :: Int
+matchMemoryLimitMegabytes = 256
 
 -- | Preflight one source file, compile it under the validation policy, and run
 -- the fixed public development suite. Once match execution begins, the flag
@@ -301,6 +311,7 @@ buildRunner temporaryDirectory toolchain = do
           environment
           (toolchainCompiler toolchain)
           ( runnerCompilerArguments toolchain
+              ++ runnerMemoryLimitArguments matchMemoryLimitMegabytes
               ++ [ "-v0"
                  , "Main.o"
                  , "Submission.o"
@@ -338,8 +349,8 @@ buildRunner temporaryDirectory toolchain = do
           pure (Right executable)
 
 -- | Run each planned match in a fresh child process. Stop at the first timeout,
--- nonzero exit, run over the simulate-call limit, or malformed response while
--- retaining completed-match results.
+-- nonzero exit, run over the simulate-call or memory limit, or malformed
+-- response while retaining completed-match results.
 runDevelopmentMatches
   :: Bool
   -> FilePath
@@ -373,13 +384,28 @@ runDevelopmentMatches includeMatches workingDirectory executable compileDiagnost
             (makeReport
               includeMatches
               BenchmarkTimeout
+              -- Models must not learn the match time limit, so the message
+              -- does not state it.
               ( compileDiagnostics
-                  ++ "baseline match exceeded the fixed 5-second timeout"
+                  ++ "baseline match exceeded the time limit"
                     : compilerDiagnostics standardOutput standardError
               )
               (Just (FailureContext "match" (Just plannedMatch)))
               (reverse completed)
             )
+        -- The runner normally reports a run over the memory limit itself.
+        -- This exit code means the heap ran out before it could, so the
+        -- report cannot say which run it was.
+        ProcessCompleted (ExitFailure code) _ _
+          | code == heapExhaustedExitCode ->
+              pure
+                (makeReport
+                  includeMatches
+                  BenchmarkMemoryLimit
+                  (compileDiagnostics ++ ["a run in this match exceeded the memory limit"])
+                  (Just (FailureContext "match" (Just plannedMatch)))
+                  (reverse completed)
+                )
         ProcessCompleted (ExitFailure code) standardOutput standardError ->
           pure
             (makeReport
@@ -406,31 +432,39 @@ runDevelopmentMatches includeMatches workingDirectory executable compileDiagnost
                   (reverse completed)
                 )
             Right (ChildReachedSimulateCallLimit limitedRun) ->
-              pure
-                (makeReport
-                  includeMatches
-                  BenchmarkSimulationLimit
-                  ( compileDiagnostics
-                      ++ [simulateCallLimitDiagnostic plannedMatch limitedRun]
-                  )
-                  (Just (FailureContext "match" (Just plannedMatch)))
-                  (reverse completed)
-                )
+              stopAtLimit
+                BenchmarkSimulationLimit
+                "started more simulate calls than the limit allows"
+                limitedRun
+            Right (ChildReachedMemoryLimit limitedRun) ->
+              stopAtLimit BenchmarkMemoryLimit "exceeded the memory limit" limitedRun
             Right (ChildCompleted childResult) ->
               go
                 environment
                 (normalizeMatch plannedMatch childResult : completed)
                 remainingMatches
+      where
+        stopAtLimit status whatHappened limitedRun =
+          pure
+            (makeReport
+              includeMatches
+              status
+              ( compileDiagnostics
+                  ++ [limitDiagnostic plannedMatch limitedRun whatHappened]
+              )
+              (Just (FailureContext "match" (Just plannedMatch)))
+              (reverse completed)
+            )
 
--- | Explain which run went over the simulate-call limit, without stating the
--- limit itself.
-simulateCallLimitDiagnostic :: DevelopmentMatch -> LimitedRun -> String
-simulateCallLimitDiagnostic _ SubmissionRun =
-  "the submission's run started more simulate calls than the limit allows"
-simulateCallLimitDiagnostic DevelopmentMatch {developmentMatchBaseline} BaselineRun =
+-- | Explain which run went over a limit, without stating the limit itself.
+limitDiagnostic :: DevelopmentMatch -> LimitedRun -> String -> String
+limitDiagnostic _ SubmissionRun whatHappened =
+  "the submission's run " ++ whatHappened
+limitDiagnostic DevelopmentMatch {developmentMatchBaseline} BaselineRun whatHappened =
   "the "
     ++ baselineNameText developmentMatchBaseline
-    ++ " baseline's run started more simulate calls than the limit allows"
+    ++ " baseline's run "
+    ++ whatHappened
     ++ " while playing the submission"
 
 runnerArguments :: DevelopmentMatch -> [String]
@@ -439,16 +473,17 @@ runnerArguments DevelopmentMatch {developmentMatchBaseline, developmentMatchId =
   , show identifier
   ]
 
--- | Decode the child runner's fixed, versioned protocol: either
--- @OSGT_MATCH_V3 ok ACTION-A ACTION-B PAYOFF-A PAYOFF-B CALLS-A CALLS-B@ or
--- @OSGT_MATCH_V3 simulation_limit RUN@. Reject truncated or malformed output
--- instead of inventing an action or payoff.
+-- | Decode the child runner's fixed, versioned protocol: one of
+-- @OSGT_MATCH_V4 ok ACTION-A ACTION-B PAYOFF-A PAYOFF-B CALLS-A CALLS-B@,
+-- @OSGT_MATCH_V4 simulation_limit RUN@, or @OSGT_MATCH_V4 memory_limit RUN@.
+-- Reject truncated or malformed output instead of inventing an action or
+-- payoff.
 parseChildResult :: CapturedOutput -> Either String ChildOutcome
 parseChildResult CapturedOutput {capturedBytes, capturedWasTruncated}
   | capturedWasTruncated = Left "baseline runner output exceeded 1 MiB"
   | otherwise =
       case words (BS8.unpack capturedBytes) of
-        ["OSGT_MATCH_V3", "ok", actionAText, actionBText, payoffAText, payoffBText, callsAText, callsBText] -> do
+        ["OSGT_MATCH_V4", "ok", actionAText, actionBText, payoffAText, payoffBText, callsAText, callsBText] -> do
           actionA <- parseAction actionAText
           actionB <- parseAction actionBText
           payoffA <- readField "payoff A" payoffAText
@@ -466,11 +501,16 @@ parseChildResult CapturedOutput {capturedBytes, capturedWasTruncated}
                   , childSimulateCallsB = callsB
                   }
             )
-        ["OSGT_MATCH_V3", "simulation_limit", "submission"] ->
-          Right (ChildReachedSimulateCallLimit SubmissionRun)
-        ["OSGT_MATCH_V3", "simulation_limit", "baseline"] ->
-          Right (ChildReachedSimulateCallLimit BaselineRun)
+        ["OSGT_MATCH_V4", "simulation_limit", runText] ->
+          ChildReachedSimulateCallLimit <$> parseLimitedRun runText
+        ["OSGT_MATCH_V4", "memory_limit", runText] ->
+          ChildReachedMemoryLimit <$> parseLimitedRun runText
         _ -> Left "baseline runner returned malformed output"
+
+parseLimitedRun :: String -> Either String LimitedRun
+parseLimitedRun "submission" = Right SubmissionRun
+parseLimitedRun "baseline" = Right BaselineRun
+parseLimitedRun _ = Left "baseline runner named an invalid run"
 
 readField :: Read value => String -> String -> Either String value
 readField label value =
@@ -627,9 +667,13 @@ benchmarkExitCode report =
     BenchmarkLinkError -> ExitFailure 2
     BenchmarkRuntimeError -> ExitFailure 2
     BenchmarkSimulationLimit -> ExitFailure 2
+    BenchmarkMemoryLimit -> ExitFailure 2
     BenchmarkTimeout -> ExitFailure 2
     BenchmarkError -> ExitFailure 2
 
+-- | The report goes to the model that is developing the submission. It must
+-- not state the simulation stop probability, the match time limit, or the
+-- simulate-call limit, so that models do not tune strategies to those values.
 instance ToJSON BaselineReport where
   toJSON BaselineReport {reportStatus, reportResults, reportDiagnostics, reportFailure, reportMatches} =
     object
@@ -638,8 +682,6 @@ instance ToJSON BaselineReport where
         , "settings"
             .= object
               [ "repetitions_per_baseline" .= developmentRepetitionsPerBaseline
-              , "simulation_depth_stop_probability"
-                  .= rationalText developmentSimulationDepthStopProbability
               ]
         , "results" .= reportResults
         , "diagnostics" .= reportDiagnostics
@@ -712,13 +754,10 @@ benchmarkStatusText BenchmarkCompileError = "compile_error"
 benchmarkStatusText BenchmarkLinkError = "link_error"
 benchmarkStatusText BenchmarkRuntimeError = "runtime_error"
 benchmarkStatusText BenchmarkSimulationLimit = "simulation_limit"
+benchmarkStatusText BenchmarkMemoryLimit = "memory_limit"
 benchmarkStatusText BenchmarkTimeout = "timeout"
 benchmarkStatusText BenchmarkError = "error"
 
 actionText :: Action -> String
 actionText C = "cooperate"
 actionText D = "defect"
-
-rationalText :: Rational -> String
-rationalText value =
-  show (numerator value) ++ "/" ++ show (denominator value)

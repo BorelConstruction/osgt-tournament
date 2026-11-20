@@ -168,17 +168,18 @@ every call. These seeds and match IDs must not be reused for held-out evaluation
 or the final tournament. The suite also fixes a limit on simulate calls per
 final bot run; reports do not state its value.
 
-A successful response has `status: "ok"`, the baseline-set version, fixed
-settings, one aggregate per baseline, and diagnostics. Joint-action keys always
-put the submission first:
+A successful response has `status: "ok"`, the baseline-set version, the
+repetition count, one aggregate per baseline, and diagnostics. It does not
+state the stop probability, the match time limit, or the simulate-call limit,
+because models must not learn them. Joint-action keys always put the submission
+first:
 
 ```json
 {
   "status": "ok",
   "baseline_set": "development-v6",
   "settings": {
-    "repetitions_per_baseline": 10,
-    "simulation_depth_stop_probability": "1/5"
+    "repetitions_per_baseline": 10
   },
   "results": [
     {
@@ -202,12 +203,14 @@ all eight. With `--include-matches`, the top-level `matches` array records the
 match. Failures before match execution omit this field even when the option
 was supplied.
 
-The fixed compilation timeout is 30 seconds and the fixed timeout for each
-match child process is 5 seconds. Status is one of `ok`, `compile_error`,
-`link_error`, `runtime_error`, `simulation_limit`, `timeout`, or `error`.
+The fixed compilation timeout is 30 seconds, the fixed timeout for each match
+child process is 5 seconds, and each match process has a fixed heap cap of
+256 MB. Status is one of `ok`, `compile_error`, `link_error`, `runtime_error`,
+`simulation_limit`, `memory_limit`, `timeout`, or `error`.
 `simulation_limit` means a final bot run started more simulate calls than the
-limit allows; the diagnostic says whether it was the submission's run or the
-baseline's run while playing the submission. Evaluation stops at the
+limit allows, and `memory_limit` means a run's heap went over the cap (or its
+stack overflowed). Their diagnostics say whether it was the submission's run or
+the baseline's run while playing the submission. Evaluation stops at the
 first failure and returns its phase and, when applicable, baseline, repetition,
 and match ID. Completed aggregates and requested match records are
 retained; the runner never invents an action or payoff for a failed match.
@@ -225,9 +228,10 @@ and object files. Each match runs the resulting executable in a new child
 process.
 
 This command is for development feedback, not safe execution of hostile code.
-Its process groups and wall-clock limits provide cleanup, not full filesystem,
-network, memory, or CPU isolation. Put the whole command in an external sandbox
-when compiling or running an untrusted submission.
+Its process groups, wall-clock limits, and heap caps provide cleanup and bound
+the memory of each bot run, but not filesystem, network, or CPU isolation, and
+the compiler itself has no memory cap. Put the whole command in an external
+sandbox when compiling or running an untrusted submission.
 
 ## Run a tournament
 
@@ -247,6 +251,7 @@ matches or scores. Every field is required:
   "simulate_call_limit": 1000000,
   "include_self_play": true,
   "run_timeout_seconds": 5,
+  "run_memory_limit_megabytes": 256,
   "strategies": [
     {"id": "model-a-run-01", "path": "frozen/model-a-run-01.hs"},
     {"id": "model-b-run-01", "path": "frozen/model-b-run-01.hs"}
@@ -260,8 +265,9 @@ directory. Strategy IDs must be unique and use 1 to 128 letters, digits, `.`,
 development suite's value, `1/5`, makes development feedback reflect
 tournament conditions. `simulate_call_limit` is the most simulate calls one
 final bot run may make, counting calls at every nesting level and calls that
-stop; it must be at least 1. Unknown fields are rejected, so a misspelled
-setting cannot be ignored.
+stop; it must be at least 1. `run_memory_limit_megabytes` caps the heap of the
+process that performs one final bot run; it must be at least 32. Unknown fields
+are rejected, so a misspelled setting cannot be ignored.
 
 Only the listed strategies play; the development baselines do not take part.
 Each pair of different strategies plays `repetitions_per_pair` matches. With
@@ -298,9 +304,9 @@ from the master seeds and sends each child only the values for its own run,
 on standard input, so no child process holds a master seed.
 
 A run that throws an exception, starts more simulate calls than
-`simulate_call_limit` allows, exceeds its time limit, or ends abnormally is
-recorded as `error`, `simulation_limit`, `timeout`, or `crashed`, and scored as
-if the bot had played `D`. The call count includes calls made by the bots a
+`simulate_call_limit` allows, goes over its heap cap, exceeds its time limit,
+or ends abnormally is recorded as `error`, `simulation_limit`, `memory_limit`,
+`timeout`, or `crashed`, and scored as if the bot had played `D`. The call count includes calls made by the bots a
 run simulates, so a bot whose simulations multiply also ends the runs of bots
 that simulate it. A runaway run reaches the call limit long before a
 reasonable time limit: in the container, 100,000 calls take about 0.1 seconds. With these payoffs no bot gains by failing, because a failure
@@ -314,13 +320,14 @@ Each line of `matches.jsonl` contains `match_id`, `repetition`,
 `strategy_a_id`, and `strategy_b_id`, and for each position `x` in `a` and
 `b`:
 
-- `status_x`: `ok`, `error`, `simulation_limit`, `timeout`, or `crashed`;
+- `status_x`: `ok`, `error`, `simulation_limit`, `memory_limit`, `timeout`,
+  or `crashed`;
 - `action_x`: the returned action, or null when the run failed;
 - `scored_action_x`: the action used for payoffs;
 - `payoff_x`;
 - `simulate_calls_x`: the run's simulate calls at every nesting level,
   including calls that stopped; the limit plus one for `simulation_limit`;
-  null when the run errored, timed out, or crashed;
+  null when the run errored, ran out of memory, timed out, or crashed;
 - `runtime_ms_x`: the child process's wall-clock time;
 - `failure_detail_x`: the exception text or exit information, or null.
 
@@ -344,9 +351,10 @@ failure stay in `matches.jsonl`. Running the same configuration with the same
 seeds repeats every match, except timings and runs that finish close to their
 time limit.
 
-The tournament has the same security limits as `baselines` and no memory
-limit, so run it in an external sandbox. It runs one process at a time, and an
-interrupted tournament cannot be resumed.
+The tournament has the same security limits as `baselines`: each run's heap is
+capped, but there is no CPU, filesystem, or network isolation, so run it in an
+external sandbox. It runs one process at a time, and an interrupted tournament
+cannot be resumed.
 
 ## Write a strategy
 
@@ -466,8 +474,9 @@ match. Use this only when you intend to repeat an earlier run exactly.
 The example submissions compile against the small public API and cannot import
 the runner's private modules through their package dependencies. This is not a
 complete sandbox. The validation, baseline, and tournament commands narrow
-compiler inputs and apply wall-clock limits, but the project still needs operating-system
-controls for filesystem, process, network, memory, and CPU access before it can
+compiler inputs, apply wall-clock limits, and cap the heap of every bot run,
+but the project still needs operating-system controls for filesystem, process,
+network, and CPU access, and a memory cap for the compiler, before it can
 safely compile or run hostile submissions.
 
 See [PROJECT_INTENT.md](PROJECT_INTENT.md) for the research commitments and

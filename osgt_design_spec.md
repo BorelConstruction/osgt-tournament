@@ -106,8 +106,9 @@ cabal run osgt -- tournament <config-file> --seeds-file <path> --output-dir <dir
 The first two support strategy development; Section 31 describes the
 tournament command.
 
-The public match settings contain a `MatchId` and the simulation stop
-probability. We pass the two secret tournament seeds to the match runner
+The match settings contain a `MatchId` and the simulation stop probability.
+They are not secret like the seeds, but development feedback does not report
+the stop probability to models (Section 15). We pass the two secret tournament seeds to the match runner
 separately. Section 17 explains how the runner uses the seeds and ID to create
 each position's stop decisions and bot random values. Commands should return structured
 output, preferably JSON, without putting secret seeds in normal results.
@@ -335,9 +336,10 @@ stops. The SplitMix64 generator of the old policy was not meant to resist
 that, and under per-call stops a bot observes many decisions. There is no
 remaining depth, so the API has none to expose.
 
-The stop probability and match ID are public match settings. The runner
-receives the two master seeds separately and never gives them to submitted
-strategies. Using the same masters, match ID, settings, strategies, and
+The stop probability and match ID are match settings, not secrets like the
+seeds, but development feedback does not report the stop probability to models
+(Section 15). The runner receives the two master seeds separately and never
+gives them to submitted strategies. Using the same masters, match ID, settings, strategies, and
 software produces the same stop decisions and bot behavior. `MatchResult`
 records the actions and payoffs.
 
@@ -379,6 +381,43 @@ went over the limit but not the limit. The tournament takes `L` from its
 configuration (Section 31).
 
 The project still needs general CPU and memory limits.
+
+### 8.7 Memory limit
+
+Adopted 2026-11-19. The executables that perform final bot runs are linked
+with a heap cap (`-with-rtsopts=-M<size>`). These are the development
+runner and the generated tournament runner. When a run's heap would go over
+the cap, GHC's runtime throws `HeapOverflow` to the main thread. The runner
+catches it and reports the run as over the memory limit, with an outcome of
+its own: `memory_limit`, scored like a timeout (as `D`) and kept distinct in
+every log.
+
+- **Stack:** GHC allocates stack chunks on the heap, so the cap bounds deep
+  recursion as well. A `StackOverflow` is reported the same way.
+- **Fallback:** if the runner cannot even report the failure, the process exits
+  with GHC's heap-exhaustion code, 251, and the parent classifies that exit as
+  `memory_limit` too. In tests, the report always got through, even when a
+  top-level constant kept the memory reachable.
+- **Purpose:** this keeps one runaway allocation from exhausting the machine
+  and ending a whole run of `baselines` or a tournament. The project
+  specification requires a memory bomb to fail safely.
+
+Values:
+
+- **Development (`baselines`):** 256 MB per match process, which holds both
+  runs one after the other. A strategy that does not hoard memory needs a small
+  fraction of that. Like the time limit, the value is not reported to models;
+  the diagnostic names the run but not the cap. It is a property of the runner,
+  as the timeout is, so it does not change the suite's version.
+- **Tournament:** the configuration states the cap
+  (`run_memory_limit_megabytes`, at least 32, so that GHC's allocation area
+  fits). It applies to the process of each final bot run.
+- **Measured** in the development container with a bot that keeps an endless
+  list alive: about 1.5 s to reach 256 MB and 0.3 s to reach 64 MB, process
+  start-up included. So the cap, not the clock, ends such runs.
+
+The cap covers bot runs only. The compiler has no memory cap, and the project
+still has no CPU limit beyond the wall clock.
 
 ## 9. Development Baselines
 
@@ -646,8 +685,7 @@ eight):
   "status": "ok",
   "baseline_set": "development-v6",
   "settings": {
-    "repetitions_per_baseline": 10,
-    "simulation_depth_stop_probability": "1/5"
+    "repetitions_per_baseline": 10
   },
   "results": [
     {
@@ -675,14 +713,37 @@ supplied. This option is for researcher debugging and archival use. Runtime
 telemetry is not part of this milestone.
 
 Failure status is `compile_error`, `link_error`, `runtime_error`,
-`simulation_limit`, `timeout`, or `error`. `simulation_limit` means a final bot
-run went over the simulate-call limit (Section 8.6); its diagnostic says
-whether that was the submission's run or the baseline's run while playing the
-submission, and does not state the limit. A failure object identifies the
+`simulation_limit`, `memory_limit`, `timeout`, or `error`. `simulation_limit`
+means a final bot run went over the simulate-call limit (Section 8.6), and
+`memory_limit` that a run's heap went over the cap (Section 8.7). Their
+diagnostics say whether that was the submission's run or the baseline's run
+while playing the submission, and do not state the limit. If the heap ran out
+before the runner could report which run it was, the diagnostic says only
+that a run in the match exceeded the memory limit. A failure object identifies the
 phase and, for a match failure, the baseline, repetition, and match ID. Evaluation fails fast:
 it retains aggregates and requested records for completed matches, but never
 maps a failed compilation or execution to an action or payoff. Success exits 0,
 a submission compile error exits 1, and all other failures exit 2.
+
+Failing fast is deliberate (decided 2026-11-19): passing the development suite
+is the requirement for taking part in the tournament. The generation side
+should therefore submit only a version whose report was `ok`. None of the
+baselines makes more than one recursive simulate call per call, so a
+development failure is always caused by the submission, even when the
+baseline's run is the one that fails.
+
+**Hidden settings (decided 2026-11-19).** The report does not state the
+simulation stop probability, the match time limit, or the simulate-call limit,
+as the project specification requires: models should not tune strategies to
+these values. `settings` holds only the repetition count, and the timeout
+diagnostic says only `baseline match exceeded the time limit`. Until this
+change the report included `simulation_depth_stop_probability` and the timeout
+message named the 5-second limit. For strategy development, models receive a
+limited set of files (the API and selected documents), not this repository, so
+the values documented here and in the README stay out of their view. They
+remain inferable in principle: a submission built as a probe, for example one
+that cooperates exactly when its first simulate call stops, reveals roughly
+`p` through its own action counts.
 
 Do not return opponent source code or private held-out or tournament seeds,
 stop seeds, or bot keys. The two development master seeds are an intentional
@@ -1051,10 +1112,10 @@ Resolve these before freezing the main experiment.
 
 1. Exact Haskell strategy type signature.
 2. Exact opponent-simulation API.
-3. General CPU, memory, and wall-clock limits beyond the adopted per-call
-   stops and simulate-call limit (Sections 8.5 and 8.6). The tournament's
-   per-run wall-clock limit is in Section 31; CPU and memory limits remain
-   open.
+3. General CPU and wall-clock limits beyond the adopted per-call stops,
+   simulate-call limit, and heap cap for bot runs (Sections 8.5 to 8.7). The
+   tournament's per-run wall-clock limit is in Section 31; a CPU limit and a
+   memory cap for the compiler remain open.
 4. Whether the experiment needs random inputs beyond the adopted stop stream and bounded-integer bot sampler.
 5. Sandbox restrictions.
 6. Held-out reference strategies.
@@ -1219,8 +1280,9 @@ It always emits one JSON object and always runs the complete
 human-output mode, baseline selector, or option for changing repetitions,
 randomness, depth, or limits. The fixed submission-compilation timeout is 30
 seconds, as is the timeout for each runner compiler or linker invocation. Each
-match has a fixed 5-second wall-clock timeout, and each final bot run the fixed
-simulate-call limit of Section 8.6.
+match has a fixed 5-second wall-clock timeout, each final bot run the fixed
+simulate-call limit of Section 8.6, and each match process the 256 MB heap cap
+of Section 8.7.
 
 The validation and baseline-build paths share one source-preparation preflight:
 the `.hs` requirement, 1 MiB limit, UTF-8 decoding, literal `{-#` rejection,
@@ -1247,15 +1309,17 @@ the entire suite.
 The command starts a fresh child process of that executable for each of the 80
 planned matches. The child performs the submission's run and then the
 baseline's run with `Match.runFinalBot`, so it can report which run went over
-the simulate-call limit. A compilation, link, protocol, runtime,
-simulate-call-limit, or timeout failure stops the suite immediately. It is reported distinctly with its phase and match
-context, while any completed aggregates and researcher-requested match records
-remain in the response. No failure is converted to an action or score.
+the simulate-call limit or the memory limit. A compilation, link, protocol,
+runtime, simulate-call-limit, memory-limit, or timeout failure stops the suite
+immediately. It is reported distinctly with its phase and match context, while
+any completed aggregates and researcher-requested match records remain in the
+response. No failure is converted to an action or score.
 
 This command is a development facility, not the completed hostile-code
 sandbox. Process groups make timeouts and child-process cleanup reliable for
-processes that stay in their group, but do not supply filesystem, network, CPU,
-or memory isolation. The caller must
+processes that stay in their group, and the heap cap bounds each bot run's
+memory, but they do not supply filesystem, network, or CPU isolation, and the
+compiler has no memory cap. The caller must
 place the entire compile-and-run command in an external sandbox for hostile
 submissions. Later operating-system sandboxing should wrap the existing
 compiler and per-match process boundaries without changing the baseline or JSON
@@ -1285,7 +1349,8 @@ strategy listed first in the configuration plays A.
 **Configuration.** The configuration must state every setting that affects
 matches or scores: the repetitions per pair, the simulation stop probability as
 an exact fraction, the simulate-call limit per run (`simulate_call_limit`, at
-least 1), self-play, and the per-run time limit. It has no defaults and
+least 1), self-play, the per-run time limit, and the per-run heap cap
+(`run_memory_limit_megabytes`, at least 32; Section 8.7). It has no defaults and
 rejects unknown fields. Strategy IDs must be unique, and relative paths are
 read from the configuration file's directory.
 
@@ -1315,8 +1380,9 @@ position's stop seed and bot seed. It then performs the two final bot runs in
 separate fresh child processes. On standard input it sends each child only
 that run's acting and opposing positions and its setup, as one
 `OSGT_RUN_REQUEST_V3` line that `TournamentChild` both writes and reads. The
-child answers with one `OSGT_RUN_V2` line that also reports the run's
-simulate calls. No child process holds a master seed,
+child answers with one `OSGT_RUN_V3` line that also reports the run's
+simulate calls. The generated runner is linked with the configured heap cap
+(Section 8.7). No child process holds a master seed,
 and no derived seed appears in a process argument list. Both `runMatch` and
 the child call `Match.runFinalBot`, so splitting a match into two processes
 gives the same actions. A core test checks this, and the integration test
@@ -1332,7 +1398,9 @@ development suite's 5-second limit per match.
 exception raised by a bot it simulated, because `simulate` does not catch
 exceptions. A run that starts more simulate calls than `simulate_call_limit`
 allows is `simulation_limit`; the count includes calls made by the bots it
-simulated. A run that exceeds its time limit is `timeout`. A child that exits
+simulated. A run whose heap goes over the cap, or whose stack overflows, is
+`memory_limit`; so is a child that exits with GHC's heap-exhaustion code 251
+before it can report. A run that exceeds its time limit is `timeout`. A child that exits
 abnormally without a response is `crashed`. Before the first match, the
 command checks that the runner refuses a malformed request correctly, so a
 later abnormal exit can be attributed to the bot run. A malformed runner
@@ -1366,7 +1434,8 @@ separately as Section 17.5 requires. Running the same configuration with the
 same seeds and software repeats every stop decision and action, except for
 runs that finish close to their wall-clock limit.
 
-**Limitations.** The command imposes no memory or CPU limit, and wall-clock
-timing depends on machine load, which running one process at a time reduces.
+**Limitations.** The command imposes no CPU limit and caps memory only for bot
+runs, not for the compiler. Wall-clock timing depends on machine load, which
+running one process at a time reduces.
 It cannot run matches in parallel or resume an interrupted tournament. As with Section 30, run the
 whole command in an external sandbox for untrusted submissions.

@@ -65,6 +65,9 @@ data RunFailure
     -- acting bot was simulating, so a bot whose simulations multiply also
     -- ends the runs of bots that simulate it.
     RunExceededSimulateCalls
+  | -- | The run's heap went over the tournament's memory limit (or its stack
+    -- overflowed), and the run was ended.
+    RunExceededMemory
   | -- | The run exceeded the tournament's wall-clock limit and was killed.
     RunTimedOut
   | -- | The child process ended without reporting a result, for example
@@ -115,6 +118,7 @@ data StrategySummary = StrategySummary
   , summaryDefectedRuns :: !Int
   , summaryErrorRuns :: !Int
   , summarySimulationLimitRuns :: !Int
+  , summaryMemoryLimitRuns :: !Int
   , summaryTimeoutRuns :: !Int
   , summaryCrashedRuns :: !Int
   }
@@ -137,6 +141,7 @@ emptySummary =
     , summaryDefectedRuns = 0
     , summaryErrorRuns = 0
     , summarySimulationLimitRuns = 0
+    , summaryMemoryLimitRuns = 0
     , summaryTimeoutRuns = 0
     , summaryCrashedRuns = 0
     }
@@ -181,6 +186,8 @@ addRun outcome summary =
           summary {summaryErrorRuns = summaryErrorRuns summary + 1}
         RunFailed RunExceededSimulateCalls ->
           summary {summarySimulationLimitRuns = summarySimulationLimitRuns summary + 1}
+        RunFailed RunExceededMemory ->
+          summary {summaryMemoryLimitRuns = summaryMemoryLimitRuns summary + 1}
         RunFailed RunTimedOut ->
           summary {summaryTimeoutRuns = summaryTimeoutRuns summary + 1}
         RunFailed (RunCrashed _ _) ->

@@ -117,6 +117,8 @@ runAllTests = do
     testTimeout context
   runNamed "ends a run over the simulate-call limit and scores it as defection" $
     testSimulationLimit context
+  runNamed "ends a run over the memory limit and scores it as defection" $
+    testMemoryLimit context
   runNamed "stops before any match when a strategy does not compile" $
     testCompileFailure context
   runNamed "rejects invalid inputs before compiling" $
@@ -233,6 +235,11 @@ checkRowConsistency row = do
           assertEqual (label position "scored action") "defect" scored
           assertEqual (label position "simulate calls") (Just (simulateCallLimit + 1)) calls
           assertEqual (label position "failure detail") Nothing detail
+        "memory_limit" -> do
+          assertEqual (label position "action") Nothing action
+          assertEqual (label position "scored action") "defect" scored
+          assertEqual (label position "simulate calls") Nothing calls
+          assertEqual (label position "failure detail") Nothing detail
         other -> failTest (label position ("unexpected status " ++ Text.unpack other))
     label position text =
       "match " ++ show (rowMatchId row) ++ " run " ++ position ++ " " ++ text
@@ -345,6 +352,48 @@ testSimulationLimit context =
         assertField "runs over the limit" "simulation_limit" (toNumber 1) outcomes
       [] -> failTest "the summary has no strategy results"
 
+-- | The fixture keeps an endless list alive. Its run reaches the heap cap
+-- well before the five-second wall-clock limit and scores like defection; the
+-- other run still plays.
+testMemoryLimit :: TestContext -> IO ()
+testMemoryLimit context =
+  withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
+    configPath <-
+      writeConfig
+        directory
+        "config.json"
+        1
+        False
+        5
+        [("hoard", "memory-limit.hs"), ("cooperate", "cooperate.hs")]
+    seedsPath <- writeSeeds directory
+    let outputDirectory = directory </> "output"
+    result <- runTournament context configPath seedsPath outputDirectory
+    assertEqual "memory limit tournament exit code" ExitSuccess (commandExitCode result)
+    rows <- readMatchRows outputDirectory
+    case rows of
+      [row] -> do
+        checkRowConsistency row
+        assertEqual
+          "the run that kept its memory"
+          ("memory_limit", Nothing, "defect", Nothing)
+          (rowStatusA row, rowActionA row, rowScoredA row, rowSimulateCallsA row)
+        assertTrue "the memory limit ended the run before the clock" (rowRuntimeA row < 5000)
+        assertEqual
+          "the other run still played"
+          ("ok", Just "cooperate", Just 0)
+          (rowStatusB row, rowActionB row, rowSimulateCallsB row)
+        assertEqual "memory limit payoffs" (3, 0) (rowPayoffA row, rowPayoffB row)
+      _ -> failTest ("expected one match, got " ++ show (length rows))
+    report <- requireObject "report" (commandReport result)
+    results <- requireArrayField "results" report
+    case results of
+      hoardResult : _ -> do
+        hoardObject <- requireObject "hoard result" hoardResult
+        outcomes <- requireField "runs_by_outcome" hoardObject >>= requireObject "runs by outcome"
+        assertField "runs over the memory limit" "memory_limit" (toNumber 1) outcomes
+      [] -> failTest "the summary has no strategy results"
+
 testCompileFailure :: TestContext -> IO ()
 testCompileFailure context =
   withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
@@ -399,6 +448,11 @@ testInvalidInputs context =
     expectFailure "zero simulate-call limit" "configuration" =<<
       runTournament context zeroLimit seedsPath (directory </> "out-zero-limit")
 
+    tinyMemory <-
+      writeRawConfig directory "tiny-memory.json" (configWithMemoryLimit 16)
+    expectFailure "too small a memory limit" "configuration" =<<
+      runTournament context tinyMemory seedsPath (directory </> "out-tiny-memory")
+
     let malformedSeeds = directory </> "malformed-seeds.txt"
         secretLookingText = "depth=" ++ take 63 depthSeedHex
     writeFile malformedSeeds (secretLookingText ++ "\nbot=" ++ botSeedHex ++ "\n")
@@ -419,6 +473,8 @@ testInvalidInputs context =
       baseConfig [("repetitions_per_pair", toNumber 1), ("simulation_depth_stop_probability", String text)]
     configWithCallLimit limit =
       baseConfig [("repetitions_per_pair", toNumber 1), ("simulate_call_limit", toNumber limit)]
+    configWithMemoryLimit megabytes =
+      baseConfig [("repetitions_per_pair", toNumber 1), ("run_memory_limit_megabytes", toNumber megabytes)]
     -- A configuration that is valid except for the overridden fields. Its
     -- strategy file is never read, because checking stops earlier.
     baseConfig overrides =
@@ -437,6 +493,9 @@ testInvalidInputs context =
                ]
             ++ [ "simulate_call_limit" .= simulateCallLimit
                | "simulate_call_limit" `notElem` map fst overrides
+               ]
+            ++ [ "run_memory_limit_megabytes" .= runMemoryLimitMegabytes
+               | "run_memory_limit_megabytes" `notElem` map fst overrides
                ]
             ++ [ "strategies"
                   .= [object ["id" .= ("only" :: Text), "path" .= ("unused.hs" :: Text)]]
@@ -502,6 +561,7 @@ writeConfig directory name repetitions selfPlay timeoutSeconds strategies = do
         , "simulate_call_limit" .= simulateCallLimit
         , "include_self_play" .= selfPlay
         , "run_timeout_seconds" .= timeoutSeconds
+        , "run_memory_limit_megabytes" .= runMemoryLimitMegabytes
         , "strategies" .= entries
         ]
     )
@@ -529,6 +589,11 @@ stopProbabilityText = "2/5"
 -- normally make far fewer calls.
 simulateCallLimit :: Int
 simulateCallLimit = 1000
+
+-- | The heap cap that 'writeConfig' writes. The memory-limit fixture reaches
+-- it in a fraction of a second; the other fixtures use far less.
+runMemoryLimitMegabytes :: Int
+runMemoryLimitMegabytes = 64
 
 stopProbability :: Rational
 stopProbability = 2 % 5

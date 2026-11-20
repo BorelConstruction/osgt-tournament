@@ -53,10 +53,12 @@ import SubmissionValidation
   , classifyCompilation
   , compilerDiagnostics
   , discoverBuildToolchain
+  , heapExhaustedExitCode
   , runCapturedProcess
   , runCapturedProcessWithInput
   , runCompiler
   , runnerCompilerArguments
+  , runnerMemoryLimitArguments
   , sanitizedEnvironment
   , submissionWrapperSource
   )
@@ -217,7 +219,12 @@ runConfiguredTournament config seeds outputDirectory = do
             , reportFailure = Just (FailureContext "compile" Nothing)
             }
       Nothing -> do
-        runnerResult <- buildTournamentRunner toolchain buildDirectory strategyCount
+        runnerResult <-
+          buildTournamentRunner
+            toolchain
+            buildDirectory
+            strategyCount
+            (configRunMemoryLimitMegabytes config)
         case runnerResult of
           Left diagnostics ->
             pure
@@ -327,13 +334,15 @@ compileStrategy toolchain buildDirectory strategyCount (index, entry) = do
 --    with every strategy's object file.
 --
 -- GHC sees only the strategies' interface and object files at this point, so
--- it cannot recompile submitted source with the runner's package access.
+-- it cannot recompile submitted source with the runner's package access. The
+-- link step caps the heap of every run at @memoryLimitMegabytes@.
 buildTournamentRunner
   :: Toolchain
   -> FilePath
   -> Int
+  -> Int
   -> IO (Either InfrastructureFailure FilePath)
-buildTournamentRunner toolchain buildDirectory strategyCount = do
+buildTournamentRunner toolchain buildDirectory strategyCount memoryLimitMegabytes = do
   packageToolResult <- findPackageTool toolchain
   case packageToolResult of
     Left diagnostics -> pure (Left diagnostics)
@@ -404,6 +413,7 @@ buildTournamentRunner toolchain buildDirectory strategyCount = do
                     environment
                     (toolchainCompiler toolchain)
                     ( runnerArguments
+                        ++ runnerMemoryLimitArguments memoryLimitMegabytes
                         ++ ["-v0", "Main.o"]
                         ++ [ buildDirectory </> strategyDirectoryName index </> "Submission.o"
                            | index <- indices
@@ -481,7 +491,7 @@ checkRunnerProtocol workingDirectory environment executable = do
           )
   where
     isBadRequest output =
-      "OSGT_RUN_V2 bad_request " `BS.isPrefixOf` capturedBytes output
+      "OSGT_RUN_V3 bad_request " `BS.isPrefixOf` capturedBytes output
 
 -- | Find the ghc-pkg that belongs to the selected compiler, in the compiler's
 -- own directory, and require it to report the same version.
@@ -690,12 +700,16 @@ runFinalBotProcess timeoutSeconds environment executable acting opponent setup =
     )
 
 -- | Map a child process result to a run outcome and the run's simulate calls,
--- when the child reported them. A run over the simulate-call limit, a timeout,
--- or an abnormal exit is a failed run, which scoring counts as defection. A
--- normal exit without a valid response means the runner itself is broken,
--- which stops the tournament instead of being charged to a bot.
+-- when the child reported them. A run over the simulate-call or memory limit,
+-- a timeout, or an abnormal exit is a failed run, which scoring counts as
+-- defection. A normal exit without a valid response means the runner itself
+-- is broken, which stops the tournament instead of being charged to a bot.
 classifyRun :: ProcessResult -> Either InfrastructureFailure (RunOutcome, Maybe Int)
 classifyRun (ProcessExceededTime _ _) = Right (RunFailed RunTimedOut, Nothing)
+-- The child normally reports a run over the memory limit itself; this exit
+-- code means the heap ran out before it could.
+classifyRun (ProcessCompleted (ExitFailure code) _ _)
+  | code == heapExhaustedExitCode = Right (RunFailed RunExceededMemory, Nothing)
 classifyRun (ProcessCompleted (ExitFailure code) _ standardError) =
   Right (RunFailed (RunCrashed code (oneLineExcerpt (capturedBytes standardError))), Nothing)
 classifyRun (ProcessCompleted ExitSuccess standardOutput standardError) =
@@ -710,7 +724,7 @@ parseRunResponse CapturedOutput {capturedBytes, capturedWasTruncated}
   | otherwise =
       case lines (decodeLenient capturedBytes) of
         [line] ->
-          case stripPrefix "OSGT_RUN_V2 " line of
+          case stripPrefix "OSGT_RUN_V3 " line of
             Just response
               | Just message <- stripPrefix "error " response ->
                   Right (RunFailed (RunRaisedException message), Nothing)
@@ -722,6 +736,7 @@ parseRunResponse CapturedOutput {capturedBytes, capturedWasTruncated}
                     ["ok", "D", callsText] -> withCalls (RunCompleted D) callsText
                     ["simulation_limit", callsText] ->
                       withCalls (RunFailed RunExceededSimulateCalls) callsText
+                    ["memory_limit"] -> Right (RunFailed RunExceededMemory, Nothing)
                     _ -> Left malformed
             Nothing -> Left malformed
         _ -> Left malformed
@@ -824,6 +839,7 @@ settingsValue config =
     , "simulate_call_limit" .= configSimulateCallLimit config
     , "include_self_play" .= configIncludeSelfPlay config
     , "run_timeout_seconds" .= configRunTimeoutSeconds config
+    , "run_memory_limit_megabytes" .= configRunMemoryLimitMegabytes config
     , "failed_run_scored_as" .= ("defect" :: String)
     ]
 
@@ -861,6 +877,7 @@ strategyResultValue entry summary =
           , "defect" .= summaryDefectedRuns summary
           , "error" .= summaryErrorRuns summary
           , "simulation_limit" .= summarySimulationLimitRuns summary
+          , "memory_limit" .= summaryMemoryLimitRuns summary
           , "timeout" .= summaryTimeoutRuns summary
           , "crashed" .= summaryCrashedRuns summary
           ]
@@ -927,6 +944,7 @@ failureDetail :: RunOutcome -> Maybe String
 failureDetail (RunCompleted _) = Nothing
 failureDetail (RunFailed (RunRaisedException message)) = Just message
 failureDetail (RunFailed RunExceededSimulateCalls) = Nothing
+failureDetail (RunFailed RunExceededMemory) = Nothing
 failureDetail (RunFailed RunTimedOut) = Nothing
 failureDetail (RunFailed (RunCrashed code errorOutput)) =
   Just ("exit code " ++ show code ++ "; stderr: " ++ errorOutput)
@@ -935,6 +953,7 @@ runStatusText :: RunOutcome -> String
 runStatusText (RunCompleted _) = "ok"
 runStatusText (RunFailed (RunRaisedException _)) = "error"
 runStatusText (RunFailed RunExceededSimulateCalls) = "simulation_limit"
+runStatusText (RunFailed RunExceededMemory) = "memory_limit"
 runStatusText (RunFailed RunTimedOut) = "timeout"
 runStatusText (RunFailed (RunCrashed _ _)) = "crashed"
 

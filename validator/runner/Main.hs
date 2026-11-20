@@ -1,7 +1,13 @@
 module Main (main) where
 
 import Baselines (Baseline (..), baselineNameText, baselines)
-import Control.Exception (try)
+import Control.Exception
+  ( AsyncException (HeapOverflow, StackOverflow)
+  , SomeException
+  , fromException
+  , throwIO
+  , try
+  )
 import Data.List (find)
 import Data.Word (Word64)
 import DevelopmentSuite
@@ -15,7 +21,7 @@ import Match
   , FinalRunResult (..)
   , MatchConfig (..)
   , MatchId (..)
-  , SimulateCallLimitExceeded
+  , SimulateCallLimitExceeded (..)
   , finalRunSetup
   , runFinalBot
   )
@@ -23,13 +29,22 @@ import qualified Submission
 import System.Environment (getArgs)
 import Text.Read (readMaybe)
 
+-- | How one final bot run ended.
+data RunEnd
+  = Finished FinalRunResult
+  | OverLimit Limit
+
+data Limit
+  = SimulateCallLimit
+  | MemoryLimit
+
 -- This module is copied into the isolated build directory after Submission.hs
 -- is removed. Keep its output protocol synchronized with parseChildResult.
 --
 -- It performs the match's two final bot runs one after the other, as
 -- 'Match.runMatch' does, but separately, so that it can report which run went
--- over the simulate-call limit. Any other exception ends the process with a
--- nonzero exit code.
+-- over the simulate-call limit or the memory limit. Any other exception ends
+-- the process with a nonzero exit code.
 main :: IO ()
 main = do
   arguments <- getArgs
@@ -44,18 +59,32 @@ main = do
                   developmentSimulationDepthStopProbability
               , matchSimulateCallLimit = developmentSimulateCallLimit
               }
-          finalRun position actingBot opponentBot =
-            try (runFinalBot (finalRunSetup developmentSeeds config position) actingBot opponentBot)
-              :: IO (Either SimulateCallLimitExceeded FinalRunResult)
+          finalRun position actingBot opponentBot = do
+            outcome <-
+              try (runFinalBot (finalRunSetup developmentSeeds config position) actingBot opponentBot)
+            either classifyException (pure . Finished) outcome
       submissionRun <- finalRun BotA Submission.submission (baselineBot baseline)
-      putStrLn =<< case submissionRun of
-        Left limit -> pure (limitLine "submission" limit)
-        Right submissionResult -> do
+      line <- case submissionRun of
+        OverLimit limit -> pure (limitLine limit "submission")
+        Finished submissionResult -> do
           baselineRun <- finalRun BotB (baselineBot baseline) Submission.submission
           pure $ case baselineRun of
-            Left limit -> limitLine "baseline" limit
-            Right baselineResult -> resultLine submissionResult baselineResult
+            OverLimit limit -> limitLine limit "baseline"
+            Finished baselineResult -> resultLine submissionResult baselineResult
+      putStrLn line
     _ -> ioError (userError "invalid runner arguments")
+
+-- | A run that went over a limit gets its own outcome. Any other exception
+-- propagates and ends the process with a nonzero exit code. The heap cap is
+-- set when the runner is linked; a stack overflow also counts as running out
+-- of memory.
+classifyException :: SomeException -> IO RunEnd
+classifyException exception
+  | Just (SimulateCallLimitExceeded _) <- fromException exception =
+      pure (OverLimit SimulateCallLimit)
+  | Just HeapOverflow <- fromException exception = pure (OverLimit MemoryLimit)
+  | Just StackOverflow <- fromException exception = pure (OverLimit MemoryLimit)
+  | otherwise = throwIO exception
 
 requireBaseline :: String -> IO Baseline
 requireBaseline label =
@@ -69,12 +98,12 @@ requireMatchId encoded =
     Just identifier -> pure identifier
     Nothing -> ioError (userError "invalid match ID")
 
--- | @OSGT_MATCH_V3 ok ACTION-A ACTION-B PAYOFF-A PAYOFF-B CALLS-A CALLS-B@,
+-- | @OSGT_MATCH_V4 ok ACTION-A ACTION-B PAYOFF-A PAYOFF-B CALLS-A CALLS-B@,
 -- where A is the submission and B the baseline.
 resultLine :: FinalRunResult -> FinalRunResult -> String
 resultLine resultA resultB =
   unwords
-    [ "OSGT_MATCH_V3 ok"
+    [ "OSGT_MATCH_V4 ok"
     , show (finalRunAction resultA)
     , show (finalRunAction resultB)
     , show payoffA
@@ -85,7 +114,9 @@ resultLine resultA resultB =
   where
     (payoffA, payoffB) = payoff (finalRunAction resultA) (finalRunAction resultB)
 
--- | @OSGT_MATCH_V3 simulation_limit RUN@, where RUN is @submission@ or
--- @baseline@: the final bot run that went over the simulate-call limit.
-limitLine :: String -> SimulateCallLimitExceeded -> String
-limitLine run _ = "OSGT_MATCH_V3 simulation_limit " ++ run
+-- | @OSGT_MATCH_V4 simulation_limit RUN@ or @OSGT_MATCH_V4 memory_limit RUN@,
+-- where RUN is @submission@ or @baseline@: the final bot run that went over
+-- the limit.
+limitLine :: Limit -> String -> String
+limitLine SimulateCallLimit run = "OSGT_MATCH_V4 simulation_limit " ++ run
+limitLine MemoryLimit run = "OSGT_MATCH_V4 memory_limit " ++ run
