@@ -1178,7 +1178,7 @@ This design follows the supplied project plan in separating:
 - iterative LLM strategy development against baselines;
 - pinned configurations and logging;
 - multiple sampled strategies per model;
-- tournament analysis of successful strategies, failure modes, exploitation, self-play behavior, and rediscovery of known constructions.
+- tournament analysis of successful strategies, failure modes, exploitation, whether each model does better against itself, and rediscovery of known constructions.
 
 It also preserves the project's stated distinction from direct source-code inspection: submitted strategies should condition on opponent behavior through simulation rather than receive opponent source code directly.
 
@@ -1354,10 +1354,13 @@ formats in full. The adopted rules are listed below.
 development baselines and the held-out reference strategies of Section 10 do
 not take part. Each pair of different strategies plays `repetitions_per_pair`
 matches. When `include_self_play` is true, each strategy also plays that many
-matches against its own copy. Cooperation with an exact copy is a central test
-of simulation-based strategies, so the recommended setting is `true`. Bots
-cannot observe their position (Section 9), so each pair appears once. The
-strategy listed first in the configuration plays A.
+matches against its own copy. The project specification recommends `false`
+for the tournament, because no entrant plays against itself in a real
+competition. Same-model play still happens: strategies from different runs of
+one model meet as different entrants. (This section earlier recommended
+`true`, as a test of cooperation with an exact copy.) Bots cannot observe
+their position (Section 9), so each pair appears once. The strategy listed
+first in the configuration plays A.
 
 **Configuration.** The configuration must state every setting that affects
 matches or scores: the repetitions per pair, the simulation stop probability as

@@ -248,9 +248,9 @@ matches or scores. Every field is required:
 ```json
 {
   "repetitions_per_pair": 10,
-  "simulation_depth_stop_probability": "1/5",
+  "simulation_depth_stop_probability": "1/6",
   "simulate_call_limit": 1000000,
-  "include_self_play": true,
+  "include_self_play": false,
   "run_timeout_seconds": 5,
   "run_memory_limit_megabytes": 256,
   "strategies": [
@@ -262,13 +262,12 @@ matches or scores. Every field is required:
 
 Relative strategy paths are resolved against the configuration file's
 directory. Strategy IDs must be unique and use 1 to 128 letters, digits, `.`,
-`_`, or `-`. The stop probability must be an exact fraction `"n/d"`. Using the
-development suite's value, `1/5`, makes development feedback reflect
-tournament conditions. `simulate_call_limit` is the most simulate calls one
-final bot run may make, counting calls at every nesting level and calls that
-stop; it must be at least 1. `run_memory_limit_megabytes` caps the heap of the
-process that performs one final bot run; it must be at least 32. Unknown fields
-are rejected, so a misspelled setting cannot be ignored.
+`_`, or `-`. The stop probability must be an exact fraction `"n/d"`.
+`simulate_call_limit` is the most simulate calls one final bot run may make,
+counting calls at every nesting level and calls that stop; it must be at
+least 1. `run_memory_limit_megabytes` caps the heap of the process that
+performs one final bot run; it must be at least 32. Unknown fields are
+rejected, so a misspelled setting cannot be ignored.
 
 Only the listed strategies play; the development baselines do not take part.
 Each pair of different strategies plays `repetitions_per_pair` matches. With
