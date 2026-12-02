@@ -390,7 +390,7 @@
 <g id="node21" class="node">
 <title>b_cleanup</title>
 <path fill="#f2f4f7" stroke="#667085" stroke-width="1.1" d="M593.08,-58.96C593.08,-58.96 380.92,-58.96 380.92,-58.96 374.92,-58.96 368.92,-52.96 368.92,-46.96 368.92,-46.96 368.92,-28 368.92,-28 368.92,-22 374.92,-16 380.92,-16 380.92,-16 593.08,-16 593.08,-16 599.08,-16 605.08,-22 605.08,-28 605.08,-28 605.08,-46.96 605.08,-46.96 605.08,-52.96 599.08,-58.96 593.08,-58.96"/>
-<text xml:space="preserve" text-anchor="start" x="407.88" y="-43.51" font-family="Arial" font-weight="bold" font-size="10.50" fill="#172033">After all matches or first failure</text>
+<text xml:space="preserve" text-anchor="start" x="400.38" y="-43.51" font-family="Arial" font-weight="bold" font-size="10.50" fill="#172033">After all matches or a build failure</text>
 <text xml:space="preserve" text-anchor="start" x="379" y="-33.01" font-family="Arial" font-size="10.50" fill="#172033">return BaselineReport, then delete whole tree</text>
 <text xml:space="preserve" text-anchor="start" x="426.62" y="-23.93" font-family="Consolas" font-size="9.00" fill="#172033">withSystemTempDirectory</text>
 </g>

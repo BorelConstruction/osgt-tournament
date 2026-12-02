@@ -109,7 +109,7 @@ The individual tool and compiler invocations are:
    `CheckSubmission.o`. There is no preceding `TypecheckOnly` call. The wrapper
    artifacts only prove the interface and are never linked; `Submission.hi` is
    needed to compile the runner and `Submission.o` is needed by the linker
-   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L171-L245)).
+   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L192-L266)).
 
 5. **Runner object generation.** After confirming the two submission
    artifacts, `compileAndRun` deletes both copied source files and the wrapper's
@@ -119,7 +119,7 @@ The individual tool and compiler invocations are:
    `runner-internal` package. GHC reads `Main.hs`, `Submission.hi`, and package
    interfaces and produces `Main.hi` and `Main.o`. Since `Submission.hs` is
    gone, this broader compiler context cannot recompile the untrusted source
-   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L205-L302)).
+   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L226-L323)).
 
 6. **Linking.** A separate GHC invocation reads `Main.o`, `Submission.o`, and
    the installed libraries and writes `osgt-baseline-runner`. A nonzero
@@ -127,7 +127,7 @@ The individual tool and compiler invocations are:
    `runner_compile`; a nonzero linker exit is `link_error` with phase
    `link`. Either invocation can instead produce `timeout`. None of these
    stages executes the bot
-   ([`buildRunner`](../validator/SubmissionBenchmarks.hs#L303-L349)).
+   ([`buildRunner`](../validator/SubmissionBenchmarks.hs#L324-L370)).
 
 7. **Running the executable.** This is not a compiler stage. For each planned
    match, the parent passes a baseline name and match ID to a fresh runner
@@ -143,7 +143,7 @@ All GHC compilation and link calls on the baseline path have a fixed 30-second
 wall timeout; each match process has five seconds. `runCapturedProcess` drains
 bounded stdout/stderr concurrently, starts each command in its own process
 group, and kills that group when the command exits or times out
-([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L140-L144),
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L161-L165),
 [`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L707-L838)).
 The toolchain setup commands also have 30-second timeouts, but a setup timeout
 is an initialization error, not a submission or match `timeout` status. The
@@ -184,9 +184,10 @@ exit nonzero, and an exit with GHC's heap-exhaustion code 251 is also reported
 as `memory_limit`; nontermination without simulate calls reaches the
 five-second timeout;
 and extra protocol tokens, truncated output, or malformed stdout fails parsing.
-Each case stops the suite without inventing an action or payoff
+Each case becomes that match's failure, without an invented action or payoff,
+and the parent goes on to the next match
 ([`resultLine` and `limitLine`](../validator/runner/Main.hs#L101-L122),
-[`runDevelopmentMatches`](../validator/SubmissionBenchmarks.hs#L351-L499)).
+[`runDevelopmentMatches`](../validator/SubmissionBenchmarks.hs#L372-L471)).
 
 ## Report construction
 
@@ -204,66 +205,78 @@ action and a simulate-call count); they have gameplay values but no baseline
 name, repetition, or match ID
 ([`Match.hs`](../core/Match.hs#L146-L152)). `DevelopmentMatch` supplies those
 planned identifiers. The parent-side report types are defined together in
-[`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L58-L127):
+[`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L59-L148):
 
 - `ChildMatchResult` is the validated parent-side decoding of the six protocol
   fields.
 - `MatchRecord` combines that decoded result with its planned
   `DevelopmentMatch`, adding the schedule identity and participant roles.
+- `MatchFailure` is the alternative for a failed match: the planned
+  `DevelopmentMatch`, a phase (`match`, or `runner_protocol` for unreadable
+  runner output), a `BenchmarkStatus`, and diagnostics. It has no actions or
+  payoffs.
+- `FailureGroup` collects the failed matches that share a phase, status, and
+  diagnostics.
 - `BaselineSummary` combines completed records for one baseline into match and
   action counts, joint-action counts, and total/mean payoffs. There is no
   across-baseline grand total.
 - `BaselineReport` carries the overall `BenchmarkStatus`, summaries,
-  diagnostics, optional `FailureContext`, and optionally the completed
-  `MatchRecord` values.
+  diagnostics, an optional `FailureContext` for a failure before any match
+  ran, the failure groups, and optionally the completed `MatchRecord` values.
 
-At final construction, `reportStatus` comes from the branch that ended the
-run; `reportResults` is derived only from completed records; and
-`reportDiagnostics` carries preflight or submission-compiler messages plus any
-message/output from the failing build or match stage. `reportFailure` records
-that stage and adds the planned `DevelopmentMatch` only for a match-level
-failure. `reportMatches` is `Just` the completed records only when match
-execution was reached and `--include-matches` was requested; otherwise it is
-`Nothing`. Submission object-compile diagnostics are passed into success and
-match-failure reports directly. For a runner compile or link failure,
-`withCompileDiagnostics` prepends them to that stage's diagnostics; output from
-a successful runner compile/link is not carried into a success report.
+At final construction, `reportResults` is derived only from completed records.
+For a failure before any match ran, `reportStatus` comes from the failing
+build stage, `reportDiagnostics` carries the preflight or compiler messages,
+and `reportFailure` records the stage. Once matches have run, `reportStatus` is
+`BenchmarkOk` if none failed and otherwise the status of the first failed
+match, `reportDiagnostics` holds only the submission compiler's messages, and
+the failed matches' messages are in `reportFailures`. `reportMatches` is
+`Just` the completed records only when match execution was reached and
+`--include-matches` was requested; otherwise it is `Nothing`. Submission
+object-compile diagnostics are passed into reports with match results
+directly. For a runner compile or link failure, `withCompileDiagnostics`
+prepends them to that stage's diagnostics; output from a successful runner
+compile/link is not carried into a success report.
 
-`runDevelopmentMatches` prepends each successful record to a `completed` list
-and reverses the list when it stops, restoring schedule order. `makeReport`
-passes those records to `summarizeMatches`, which visits baselines in registry
-order, omits any baseline with no completed match, and uses `foldSummary` to
-construct counts and totals before calculating means. A partially completed
-baseline therefore gets a partial summary
-([`makeReport`](../validator/SubmissionBenchmarks.hs#L541-L555),
-[`summarizeMatches`](../validator/SubmissionBenchmarks.hs#L593-L654)).
+`runDevelopmentMatches` runs every planned match in schedule order, whether or
+not an earlier one failed. `runDevelopmentMatch` returns `Left` a
+`MatchFailure` or `Right` a `MatchRecord`, and `partitionEithers` splits the
+list into failures and records, each still in schedule order. `matchesReport`
+takes the status from the first failure, groups the failures with
+`groupFailures`, which keeps groups in the order of their first match, and
+passes the records to `summarizeMatches`. That function visits baselines in
+registry order, omits any baseline with no completed match, and uses
+`foldSummary` to construct counts and totals before calculating means. A
+baseline with some failed matches therefore gets a summary of the others
+([`matchesReport` and `groupFailures`](../validator/SubmissionBenchmarks.hs#L556-L601),
+[`summarizeMatches`](../validator/SubmissionBenchmarks.hs#L642-L703)).
 
 Nothing in this report pipeline is mutated. Haskell record-update syntax in
-`addRecord` and `withCompileDiagnostics` constructs a new record; the recursive
-loop likewise carries a new list on each call. In particular, "updating a
+`addRecord`, `groupFailures`, and `withCompileDiagnostics` constructs a new
+record, and the folds likewise build new lists. In particular, "updating a
 report" means returning a new `BaselineReport`, not changing an existing value
-([`withCompileDiagnostics`](../validator/SubmissionBenchmarks.hs#L561-L566)).
+([`withCompileDiagnostics`](../validator/SubmissionBenchmarks.hs#L615-L620)).
 
 The fixed `baseline_set` and `settings` fields are not stored in
 `BaselineReport`. Its `ToJSON` instance adds them from `DevelopmentSuite`
 constants during encoding. The same instances omit `failure` when it is
-`Nothing` and omit `matches` when it is `Nothing`
-([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L656-L748)).
+`Nothing`, `failures` when no match failed, and `matches` when it is `Nothing`
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L705-L809)).
 
-### Reports when execution stops early
+### Failure reports
 
-| Stop point | Report contents |
+| Failure | Report contents |
 | --- | --- |
 | Preflight returns `Left ValidationResult` | `results: []`; source rejection becomes `compile_error`, another returned preparation error becomes `error`; `failure.phase` is `preflight`; `matches` is omitted even if requested. A thrown setup exception instead follows the `infrastructure` row. |
 | Submission object compile | `results: []`; status is `compile_error`, `timeout`, or `error`; phase is `compile`; `matches` is omitted. |
 | Runner compile or link | `results: []`; status is `link_error` or `timeout`; phase is `runner_compile` or `link`; `matches` is omitted. Submission compiler diagnostics are carried forward. |
-| Match child | Status is `runtime_error`, `timeout`, or `error`; `failure` also names the planned baseline, repetition, and match ID. Summaries and requested raw records contain only earlier completed matches. If the first match fails, `results` is empty and requested `matches` is present as `[]`. |
+| One or more match children | Every match still runs. Status is that of the first failed match: `runtime_error`, `simulation_limit`, `memory_limit`, `timeout`, or `error`. There is no `failure`; `failures` lists each failed match by baseline, repetition, and match ID, grouped by phase, status, and diagnostics. Summaries and requested raw records contain every completed match. If every match fails, `results` is empty and requested `matches` is present as `[]`. |
 | CLI/orchestration exception | A fresh `error` report with phase `infrastructure`, empty results, diagnostics, and no `matches`. |
 
-`reportFromValidation`, `emptyFailureReport`, and the match-loop calls to
-`makeReport` construct these variants
-([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L351-L591)).
-The failed match itself appears only as context and contributes no action or
+`reportFromValidation`, `emptyFailureReport`, and `matchesReport` construct
+these variants
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L372-L640)).
+A failed match appears only in its failure group and contributes no action or
 score. `validate` does not construct a `BaselineReport`; it directly renders a
 `ValidationResult { validationStatus, validationDiagnostics }`
 ([`validator/Main.hs`](../validator/Main.hs#L180-L203)).
@@ -329,7 +342,8 @@ its test simulation runs, because the submission would cooperate with
 `defect`; in the two matches where that simulation stops, it mirrors the
 submission and cooperates. The in-memory
 result is a `BaselineReport` with `BenchmarkOk`, seven `BaselineSummary`
-values, empty diagnostics, no failure, and `Just` 70 raw records. JSON
+values, empty diagnostics, no failure or failure groups, and `Just` 70 raw
+records. JSON
 encoding adds the suite name `development` and the fixed settings, and
 `benchmarkExitCode` returns 0.
 

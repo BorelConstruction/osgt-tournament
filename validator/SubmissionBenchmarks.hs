@@ -16,12 +16,13 @@ import Baselines
   , baselines
   )
 import Control.Monad (when)
-import Data.Aeson (ToJSON (toJSON), encode, object, (.=))
+import Data.Aeson (ToJSON (toJSON), Value, encode, object, (.=))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Data.ByteString.Lazy (ByteString)
+import Data.Either (partitionEithers)
 import qualified Data.List as List
-import Data.Maybe (mapMaybe)
+import Data.Maybe (listToMaybe, mapMaybe)
 import DevelopmentSuite
   ( DevelopmentMatch (..)
   , developmentBaselineSetName
@@ -66,9 +67,28 @@ data BenchmarkStatus
   | BenchmarkError
   deriving (Eq, Show)
 
-data FailureContext = FailureContext
+-- | The step that failed before any match could run: preflight, compile,
+-- runner_compile, link, or infrastructure.
+newtype FailureContext = FailureContext
   { failurePhase :: String
-  , failureMatch :: Maybe DevelopmentMatch
+  }
+
+-- | How one planned match failed. A failed match has no actions or payoffs.
+data MatchFailure = MatchFailure
+  { failedMatch :: !DevelopmentMatch
+  , failedPhase :: !String
+  , failedStatus :: !BenchmarkStatus
+  , failedDiagnostics :: ![String]
+  }
+
+-- | The matches that failed in the same way, that is, with the same phase,
+-- status, and diagnostics. A failure that repeats in many matches is then
+-- described once.
+data FailureGroup = FailureGroup
+  { groupPhase :: !String
+  , groupStatus :: !BenchmarkStatus
+  , groupDiagnostics :: ![String]
+  , groupMatches :: ![DevelopmentMatch]
   }
 
 data MatchRecord = MatchRecord
@@ -114,6 +134,7 @@ data BaselineReport = BaselineReport
   , reportResults :: [BaselineSummary]
   , reportDiagnostics :: [String]
   , reportFailure :: Maybe FailureContext
+  , reportFailures :: [FailureGroup]
   , reportMatches :: Maybe [MatchRecord]
   }
 
@@ -348,9 +369,12 @@ buildRunner temporaryDirectory toolchain = do
           requireObjectFile executable
           pure (Right executable)
 
--- | Run each planned match in a fresh child process. Stop at the first timeout,
--- nonzero exit, run over the simulate-call or memory limit, or malformed
--- response while retaining completed-match results.
+-- | Run every planned match, one after another, each in a fresh child
+-- process. A failed match does not stop the suite: the remaining matches still
+-- run, so that one call reports every failure. A model gets only a few calls
+-- while it develops a strategy. Running later matches cannot change earlier
+-- ones, because each match is a new process whose random values depend only
+-- on the seeds and its match ID.
 runDevelopmentMatches
   :: Bool
   -> FilePath
@@ -359,102 +383,92 @@ runDevelopmentMatches
   -> IO BaselineReport
 runDevelopmentMatches includeMatches workingDirectory executable compileDiagnostics = do
   environment <- sanitizedEnvironment
-  go environment [] developmentMatches
-  where
-    go _ completed [] =
-      pure
-        (makeReport
-          includeMatches
-          BenchmarkOk
-          compileDiagnostics
-          Nothing
-          (reverse completed)
-        )
-    go environment completed (plannedMatch : remainingMatches) = do
-      processResult <-
-        runCapturedProcess
-          matchTimeoutSeconds
-          workingDirectory
-          environment
-          executable
-          (runnerArguments plannedMatch)
-      case processResult of
-        ProcessExceededTime standardOutput standardError ->
-          pure
-            (makeReport
-              includeMatches
+  outcomes <-
+    mapM
+      (runDevelopmentMatch workingDirectory environment executable)
+      developmentMatches
+  let (failures, records) = partitionEithers outcomes
+  pure (matchesReport includeMatches compileDiagnostics failures records)
+
+-- | Run one planned match. A timeout, nonzero exit, run over the
+-- simulate-call or memory limit, or malformed response is returned as the
+-- match's failure; it never becomes an action or payoff.
+runDevelopmentMatch
+  :: FilePath
+  -> [(String, String)]
+  -> FilePath
+  -> DevelopmentMatch
+  -> IO (Either MatchFailure MatchRecord)
+runDevelopmentMatch workingDirectory environment executable plannedMatch = do
+  processResult <-
+    runCapturedProcess
+      matchTimeoutSeconds
+      workingDirectory
+      environment
+      executable
+      (runnerArguments plannedMatch)
+  pure $
+    case processResult of
+      ProcessExceededTime standardOutput standardError ->
+        -- Models must not learn the match time limit, so the message does not
+        -- state it.
+        Left
+          ( matchFailure
               BenchmarkTimeout
-              -- Models must not learn the match time limit, so the message
-              -- does not state it.
-              ( compileDiagnostics
-                  ++ "baseline match exceeded the time limit"
-                    : compilerDiagnostics standardOutput standardError
+              ( "baseline match exceeded the time limit"
+                  : compilerDiagnostics standardOutput standardError
               )
-              (Just (FailureContext "match" (Just plannedMatch)))
-              (reverse completed)
-            )
-        -- The runner normally reports a run over the memory limit itself.
-        -- This exit code means the heap ran out before it could, so the
-        -- report cannot say which run it was.
-        ProcessCompleted (ExitFailure code) _ _
-          | code == heapExhaustedExitCode ->
-              pure
-                (makeReport
-                  includeMatches
+          )
+      -- The runner normally reports a run over the memory limit itself. This
+      -- exit code means the heap ran out before it could, so the report cannot
+      -- say which run it was. GHC's message states the cap, so the runner's
+      -- output is left out.
+      ProcessCompleted (ExitFailure code) _ _
+        | code == heapExhaustedExitCode ->
+            Left
+              ( matchFailure
                   BenchmarkMemoryLimit
-                  (compileDiagnostics ++ ["a run in this match exceeded the memory limit"])
-                  (Just (FailureContext "match" (Just plannedMatch)))
-                  (reverse completed)
-                )
-        ProcessCompleted (ExitFailure code) standardOutput standardError ->
-          pure
-            (makeReport
-              includeMatches
+                  ["a run in this match exceeded the memory limit"]
+              )
+      ProcessCompleted (ExitFailure code) standardOutput standardError ->
+        Left
+          ( matchFailure
               BenchmarkRuntimeError
-              ( compileDiagnostics
-                  ++ ("baseline runner exited with " ++ show code)
-                    : compilerDiagnostics standardOutput standardError
+              ( ("baseline runner exited with " ++ show code)
+                  : compilerDiagnostics standardOutput standardError
               )
-              (Just (FailureContext "match" (Just plannedMatch)))
-              (reverse completed)
-            )
-        ProcessCompleted ExitSuccess standardOutput standardError ->
-          case parseChildResult standardOutput of
-            Left message ->
-              pure
-                (makeReport
-                  includeMatches
+          )
+      ProcessCompleted ExitSuccess standardOutput standardError ->
+        case parseChildResult standardOutput of
+          Left message ->
+            Left
+              ( failedIn
+                  "runner_protocol"
                   BenchmarkError
-                  ( compileDiagnostics
-                      ++ (message : compilerDiagnostics standardOutput standardError)
-                  )
-                  (Just (FailureContext "runner_protocol" (Just plannedMatch)))
-                  (reverse completed)
-                )
-            Right (ChildReachedSimulateCallLimit limitedRun) ->
-              stopAtLimit
-                BenchmarkSimulationLimit
-                "started more simulate calls than the limit allows"
-                limitedRun
-            Right (ChildReachedMemoryLimit limitedRun) ->
-              stopAtLimit BenchmarkMemoryLimit "exceeded the memory limit" limitedRun
-            Right (ChildCompleted childResult) ->
-              go
-                environment
-                (normalizeMatch plannedMatch childResult : completed)
-                remainingMatches
-      where
-        stopAtLimit status whatHappened limitedRun =
-          pure
-            (makeReport
-              includeMatches
-              status
-              ( compileDiagnostics
-                  ++ [limitDiagnostic plannedMatch limitedRun whatHappened]
+                  (message : compilerDiagnostics standardOutput standardError)
               )
-              (Just (FailureContext "match" (Just plannedMatch)))
-              (reverse completed)
-            )
+          Right (ChildReachedSimulateCallLimit limitedRun) ->
+            Left
+              ( limitFailure
+                  BenchmarkSimulationLimit
+                  "started more simulate calls than the limit allows"
+                  limitedRun
+              )
+          Right (ChildReachedMemoryLimit limitedRun) ->
+            Left (limitFailure BenchmarkMemoryLimit "exceeded the memory limit" limitedRun)
+          Right (ChildCompleted childResult) ->
+            Right (normalizeMatch plannedMatch childResult)
+  where
+    failedIn phase status diagnostics =
+      MatchFailure
+        { failedMatch = plannedMatch
+        , failedPhase = phase
+        , failedStatus = status
+        , failedDiagnostics = diagnostics
+        }
+    matchFailure = failedIn "match"
+    limitFailure status whatHappened limitedRun =
+      matchFailure status [limitDiagnostic plannedMatch limitedRun whatHappened]
 
 -- | Explain which run went over a limit, without stating the limit itself.
 limitDiagnostic :: DevelopmentMatch -> LimitedRun -> String -> String
@@ -539,25 +553,64 @@ normalizeMatch DevelopmentMatch {developmentMatchBaseline, developmentMatchRepet
     , recordBaselineSimulateCalls = childSimulateCallsB
     }
 
-makeReport
+-- | The report once every planned match has run. Its status is ok when no
+-- match failed, and otherwise the status of the first failed match in
+-- schedule order. Every failed match is listed in a failure group, and the
+-- summaries and requested records cover every completed match.
+matchesReport
   :: Bool
-  -> BenchmarkStatus
   -> [String]
-  -> Maybe FailureContext
+  -> [MatchFailure]
   -> [MatchRecord]
   -> BaselineReport
-makeReport includeMatches status diagnostics failure records =
+matchesReport includeMatches compileDiagnostics failures records =
   BaselineReport
-    { reportStatus = status
+    { reportStatus = maybe BenchmarkOk failedStatus (listToMaybe failures)
     , reportResults = summarizeMatches records
-    , reportDiagnostics = diagnostics
-    , reportFailure = failure
+    , reportDiagnostics = compileDiagnostics
+    , reportFailure = Nothing
+    , reportFailures = groupFailures failures
     , reportMatches = if includeMatches then Just records else Nothing
     }
 
+-- | Collect the matches that failed in the same way into one group. Groups
+-- keep the order of their first failure, and each group lists its matches in
+-- schedule order. The suite has 70 matches, so the repeated list traversals
+-- cost nothing noticeable.
+groupFailures :: [MatchFailure] -> [FailureGroup]
+groupFailures = List.foldl' addFailure []
+  where
+    addFailure groups failure =
+      case List.break (failedTheSameWay failure) groups of
+        (earlier, group : later) ->
+          earlier
+            ++ group {groupMatches = groupMatches group ++ [failedMatch failure]}
+            : later
+        (_, []) ->
+          groups
+            ++ [ FailureGroup
+                   { groupPhase = failedPhase failure
+                   , groupStatus = failedStatus failure
+                   , groupDiagnostics = failedDiagnostics failure
+                   , groupMatches = [failedMatch failure]
+                   }
+               ]
+    failedTheSameWay failure group =
+      groupPhase group == failedPhase failure
+        && groupStatus group == failedStatus failure
+        && groupDiagnostics group == failedDiagnostics failure
+
+-- | The report for a failure before any match ran, so it has no results.
 emptyFailureReport :: BenchmarkStatus -> String -> [String] -> BaselineReport
 emptyFailureReport status phase diagnostics =
-  makeReport False status diagnostics (Just (FailureContext phase Nothing)) []
+  BaselineReport
+    { reportStatus = status
+    , reportResults = []
+    , reportDiagnostics = diagnostics
+    , reportFailure = Just (FailureContext phase)
+    , reportFailures = []
+    , reportMatches = Nothing
+    }
 
 withCompileDiagnostics :: ValidationResult -> BaselineReport -> BaselineReport
 withCompileDiagnostics validationResult report =
@@ -573,12 +626,7 @@ reportFromValidation
   -> ValidationResult
   -> BaselineReport
 reportFromValidation phase validationResult =
-  makeReport
-    False
-    status
-    (validationDiagnostics validationResult)
-    (Just (FailureContext phase Nothing))
-    []
+  emptyFailureReport status phase (validationDiagnostics validationResult)
   where
     status =
       case validationStatus validationResult of
@@ -591,8 +639,8 @@ infrastructureErrorReport :: String -> BaselineReport
 infrastructureErrorReport message =
   emptyFailureReport BenchmarkError "infrastructure" [message]
 
--- | Preserve registry order and omit baselines not reached when execution stops
--- early, allowing a failure report to contain only completed work.
+-- | Summarize the completed matches in registry order. A baseline whose
+-- matches all failed has no completed match and is left out.
 summarizeMatches :: [MatchRecord] -> [BaselineSummary]
 summarizeMatches records =
   mapMaybe summarizeBaseline baselines
@@ -672,10 +720,12 @@ benchmarkExitCode report =
     BenchmarkError -> ExitFailure 2
 
 -- | The report goes to the model that is developing the submission. It must
--- not state the simulation stop probability, the match time limit, or the
--- simulate-call limit, so that models do not tune strategies to those values.
+-- not state the simulation stop probability, the match time limit, the
+-- simulate-call limit, or the memory cap, so that models do not tune
+-- strategies to those values. @failure@ appears only when no match could run,
+-- and @failures@ only when at least one match failed.
 instance ToJSON BaselineReport where
-  toJSON BaselineReport {reportStatus, reportResults, reportDiagnostics, reportFailure, reportMatches} =
+  toJSON BaselineReport {reportStatus, reportResults, reportDiagnostics, reportFailure, reportFailures, reportMatches} =
     object
       ( [ "status" .= benchmarkStatusText reportStatus
         , "baseline_set" .= developmentBaselineSetName
@@ -687,21 +737,31 @@ instance ToJSON BaselineReport where
         , "diagnostics" .= reportDiagnostics
         ]
           ++ maybe [] (\failure -> ["failure" .= failure]) reportFailure
+          ++ ["failures" .= reportFailures | not (null reportFailures)]
           ++ maybe [] (\matches -> ["matches" .= matches]) reportMatches
       )
 
 instance ToJSON FailureContext where
-  toJSON FailureContext {failurePhase, failureMatch} =
+  toJSON FailureContext {failurePhase} =
+    object ["phase" .= failurePhase]
+
+instance ToJSON FailureGroup where
+  toJSON FailureGroup {groupPhase, groupStatus, groupDiagnostics, groupMatches} =
     object
-      ( ["phase" .= failurePhase]
-          ++ case failureMatch of
-            Nothing -> []
-            Just DevelopmentMatch {developmentMatchBaseline, developmentMatchRepetition, developmentMatchId = MatchId identifier} ->
-              [ "baseline" .= baselineNameText developmentMatchBaseline
-              , "repetition" .= developmentMatchRepetition
-              , "match_id" .= identifier
-              ]
-      )
+      [ "phase" .= groupPhase
+      , "status" .= benchmarkStatusText groupStatus
+      , "diagnostics" .= groupDiagnostics
+      , "matches" .= map matchIdentity groupMatches
+      ]
+
+-- | Name a planned match by the same three fields that match records use.
+matchIdentity :: DevelopmentMatch -> Value
+matchIdentity DevelopmentMatch {developmentMatchBaseline, developmentMatchRepetition, developmentMatchId = MatchId identifier} =
+  object
+    [ "baseline" .= baselineNameText developmentMatchBaseline
+    , "repetition" .= developmentMatchRepetition
+    , "match_id" .= identifier
+    ]
 
 instance ToJSON MatchRecord where
   toJSON MatchRecord {recordBaseline, recordRepetition, recordMatchId = MatchId identifier, recordSubmissionAction, recordBaselineAction, recordSubmissionPayoff, recordBaselinePayoff, recordSubmissionSimulateCalls, recordBaselineSimulateCalls} =

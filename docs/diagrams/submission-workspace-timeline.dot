@@ -225,7 +225,7 @@ digraph SubmissionWorkspaceTimeline {
     b_cleanup [
       fillcolor="#F2F4F7",
       color="#667085",
-      label=<<B>After all matches or first failure</B><BR/>return BaselineReport, then delete whole tree<BR/><FONT FACE="Consolas" POINT-SIZE="9">withSystemTempDirectory</FONT>>
+      label=<<B>After all matches or a build failure</B><BR/>return BaselineReport, then delete whole tree<BR/><FONT FACE="Consolas" POINT-SIZE="9">withSystemTempDirectory</FONT>>
     ];
 
     b_root -> b_tree_inputs [label="write files"];

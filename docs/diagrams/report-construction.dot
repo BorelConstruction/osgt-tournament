@@ -88,7 +88,7 @@ digraph ReportConstruction {
       color="#9b7a2f"
     ];
     ordered_records [
-      label="runDevelopmentMatches\nprepends to completed (reverse order), then reverses\n[MatchRecord] in schedule order",
+      label="runDevelopmentMatches\nruns all 70 matches; partitionEithers\n[MatchRecord] in schedule order",
       style="rounded,filled",
       fillcolor="#fff5d9",
       color="#9b7a2f"
@@ -121,7 +121,7 @@ digraph ReportConstruction {
       constraint=false
     ];
     normalize -> ordered_records [
-      label="prepend MatchRecord",
+      label="Right MatchRecord",
       color="#287e68",
       fontcolor="#216653",
       constraint=false
@@ -147,18 +147,18 @@ digraph ReportConstruction {
       color="#9b7a2f"
     ];
     ok_metadata [
-      label="Completion metadata\nBenchmarkOk + compile diagnostics\n+ failure = Nothing",
+      label="No failed match\nBenchmarkOk + compile diagnostics\n+ no failure groups",
       fillcolor="#e7f6ef",
       color="#287e68"
     ];
     failure_metadata [
-      label="Early-stop metadata\nBenchmarkStatus + diagnostics\n+ FailureContext",
+      label="Failed matches\n[MatchFailure] in schedule order\ngroupFailures: [FailureGroup]",
       fillcolor="#fdeceb",
       color="#b2483d",
       fontcolor="#5f241f"
     ];
     make_report [
-      label="makeReport\nconstructs BaselineReport",
+      label="matchesReport\nconstructs BaselineReport",
       style="rounded,filled",
       fillcolor="#fff5d9",
       color="#9b7a2f"
@@ -167,8 +167,8 @@ digraph ReportConstruction {
     { rank=same; summarize; ok_metadata; failure_metadata; }
     summarize -> ok_metadata -> failure_metadata [style=invis, weight=100];
     summarize -> make_report [label="reportResults"];
-    ok_metadata -> make_report [label="normal completion"];
-    failure_metadata -> make_report [label="execution stopped"];
+    ok_metadata -> make_report [label="no failures"];
+    failure_metadata -> make_report [label="first failure's status\n+ failure groups"];
   }
 
   ordered_records -> summarize [label="completed records"];
@@ -177,12 +177,12 @@ digraph ReportConstruction {
     constraint=false
   ];
   process_result -> failure_metadata [
-    label="timeout / nonzero exit\nno record for failed match",
+    label="timeout / nonzero exit\nLeft MatchFailure, no record",
     color="#b2483d",
     fontcolor="#8d342c"
   ];
   parse_child -> failure_metadata [
-    label="malformed / truncated\nno record for failed match",
+    label="limit line / malformed / truncated\nLeft MatchFailure, no record",
     color="#b2483d",
     fontcolor="#8d342c"
   ];
@@ -199,7 +199,7 @@ digraph ReportConstruction {
       label="ValidationResult\npreflight or submission-compile failure"
     ];
     report_from_validation [
-      label="reportFromValidation\nBaselineReport; records = []\nincludeMatches = False",
+      label="reportFromValidation\nvia emptyFailureReport\nrecords = [], no matches",
       style="rounded,filled",
       fillcolor="#fff5d9",
       color="#9b7a2f"
@@ -237,7 +237,7 @@ digraph ReportConstruction {
   }
 
   baseline_report [
-    label="Final BaselineReport\nstatus + [BaselineSummary] + diagnostics\n+ Maybe FailureContext + Maybe [MatchRecord]",
+    label="Final BaselineReport\nstatus + [BaselineSummary] + diagnostics + Maybe FailureContext\n+ [FailureGroup] + Maybe [MatchRecord]",
     fillcolor="#dff2ff",
     color="#28749b",
     penwidth=1.5

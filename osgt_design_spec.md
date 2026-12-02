@@ -463,8 +463,8 @@ The following choices interpret the project specification's table:
   With a stop at every call there is no such budget, and to a submission it
   behaved exactly like `defect`. Making it burn more would not help. With two
   self-simulations per call it would usually exceed the simulate-call limit on
-  its own, and because `baselines` stops at the first failure, every
-  submission would fail. Burning just under the limit would tie a baseline to
+  its own, and because any failed match fails the suite, every submission
+  would fail. Burning just under the limit would tie a baseline to
   a value that models must not learn. Its block of match IDs, 71--80, was the
   last one, so no other match changed.
 - Every simulating baseline returns `C` when a simulation returns `Nothing`,
@@ -723,18 +723,47 @@ means a final bot run went over the simulate-call limit (Section 8.6), and
 diagnostics say whether that was the submission's run or the baseline's run
 while playing the submission, and do not state the limit. If the heap ran out
 before the runner could report which run it was, the diagnostic says only
-that a run in the match exceeded the memory limit. A failure object identifies the
-phase and, for a match failure, the baseline, repetition, and match ID. Evaluation fails fast:
-it retains aggregates and requested records for completed matches, but never
-maps a failed compilation or execution to an action or payoff. Success exits 0,
-a submission compile error exits 1, and all other failures exit 2.
+that a run in the match exceeded the memory limit. No failed compilation or
+execution is ever mapped to an action or payoff. Success exits 0, a submission
+compile error exits 1, and all other failures exit 2.
 
-Failing fast is deliberate (decided 2026-11-19): passing the development suite
-is the requirement for taking part in the tournament. The generation side
-should therefore submit only a version whose report was `ok`. None of the
-baselines makes more than one recursive simulate call per call, so a
-development failure is always caused by the submission, even when the
-baseline's run is the one that fails.
+A failure before any match runs, in preflight, submission compilation, or
+runner construction, ends the command. The report then has a `failure` object
+with the `phase`, and `diagnostics` holds the messages.
+
+**Every match runs (decided 2026-12-01).** Once the runner is built, the suite
+runs all 70 matches, even after one fails. A failed match is listed under
+`failures` and contributes no action or payoff. `results` and requested
+`matches` cover the completed matches, and a baseline with no completed match
+is omitted from `results`. Matches that failed in the same way, with the same
+phase (`match`, or `runner_protocol` when the runner's output could not be
+read), status, and diagnostics, share one `failures` entry, which lists them by
+baseline, repetition, and match ID. Entries appear in the order of their first
+match. The top-level `status` is that of the first failed match in schedule
+order, and the top-level `diagnostics` keeps only the submission compiler's
+messages. Until this change the command stopped at the first failed match and
+described it in `failure`, with its baseline, repetition, and match ID. The
+status and exit code are therefore the same as before for every submission;
+the report now also covers the matches after the first failure.
+
+The reason is the generation loop's budget: a model gets five `baselines`
+calls, and a report that ended at the first failure could leave it with no
+feedback on most of the suite. A submission that failed in match 1, for
+example, learned nothing about the other six baselines. Running the remaining
+matches cannot change the earlier ones: each match runs in a new process
+whose random values depend only on the seeds and its match ID. The cost is
+time. A timed-out match takes the full five seconds, so a submission that
+hangs in every match makes the command run for about six minutes (352 seconds
+measured, against about two seconds when it stopped at the first match). A
+submission whose runs all go over the memory cap takes about two minutes
+(112 seconds measured). Callers must allow for this.
+
+Passing the development suite is the requirement for taking part in the
+tournament (decided 2026-11-19), so any failed match still makes the report
+fail. The generation side should therefore submit only a version whose report
+was `ok`. None of the baselines makes more than one recursive simulate call
+per call, so a development failure is always caused by the submission, even
+when the baseline's run is the one that fails.
 
 **Hidden settings (decided 2026-11-19).** The report does not state the
 simulation stop probability, the match time limit, or the simulate-call limit,
@@ -747,7 +776,11 @@ limited set of files (the API and selected documents), not this repository, so
 the values documented here and in the README stay out of their view. They
 remain inferable in principle: a submission built as a probe, for example one
 that cooperates exactly when its first simulate call stops, reveals roughly
-`p` through its own action counts.
+`p` through its own action counts. Since every match runs, a probe also learns
+more per call about the limits: a submission that draws how many simulate
+calls to make, or how much memory to hold, can see which of its 70 matches
+went over, which brackets the call limit or the memory cap more tightly than a
+report that ended at the first failure.
 
 Do not return opponent source code or private held-out or tournament seeds,
 stop seeds, or bot keys. The two development master seeds are an intentional
@@ -1322,11 +1355,13 @@ the entire suite.
 The command starts a fresh child process of that executable for each of the 70
 planned matches. The child performs the submission's run and then the
 baseline's run with `Match.runFinalBot`, so it can report which run went over
-the simulate-call limit or the memory limit. A compilation, link, protocol,
-runtime, simulate-call-limit, memory-limit, or timeout failure stops the suite
-immediately. It is reported distinctly with its phase and match context, while
-any completed aggregates and researcher-requested match records remain in the
-response. No failure is converted to an action or score.
+the simulate-call limit or the memory limit. A compilation or link failure
+stops the command before any match runs. A protocol, runtime,
+simulate-call-limit, memory-limit, or timeout failure of one match does not
+stop the suite; the next match runs (Section 15). Every failure is reported
+distinctly with its phase and, for a match, its baseline, repetition, and match
+ID, while the aggregates and researcher-requested records of all completed
+matches remain in the response. No failure is converted to an action or score.
 
 This command is a development facility, not the completed hostile-code
 sandbox. Process groups make timeouts and child-process cleanup reliable for

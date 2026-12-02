@@ -211,12 +211,41 @@ child process is 5 seconds, and each match process has a fixed heap cap of
 `simulation_limit` means a final bot run started more simulate calls than the
 limit allows, and `memory_limit` means a run's heap went over the cap (or its
 stack overflowed). Their diagnostics say whether it was the submission's run or
-the baseline's run while playing the submission. Evaluation stops at the
-first failure and returns its phase and, when applicable, baseline, repetition,
-and match ID. Completed aggregates and requested match records are
-retained; the runner never invents an action or payoff for a failed match.
-Success exits with code 0, a submission compilation error with code 1, and all
-other failures with code 2.
+the baseline's run while playing the submission.
+
+A failure before any match runs (preflight, compilation, or building the
+runner) ends the command, and `failure` gives its `phase`. A failed match does
+not stop the suite: every match runs, so that one call reports every failure.
+The runner never invents an action or payoff for a failed match; `results` and
+requested `matches` cover the completed matches, and a baseline whose matches
+all failed is left out of `results`. `failures` lists the failed matches.
+Matches that failed in the same way, with the same `phase`, `status`, and
+`diagnostics`, share one entry:
+
+```json
+"failures": [
+  {
+    "phase": "match",
+    "status": "simulation_limit",
+    "diagnostics": [
+      "the submission's run started more simulate calls than the limit allows"
+    ],
+    "matches": [
+      {"baseline": "fair", "repetition": 3, "match_id": 23},
+      {"baseline": "exploit", "repetition": 1, "match_id": 51}
+    ]
+  }
+]
+```
+
+The phase is `match`, or `runner_protocol` when the runner's output could not
+be read. Entries appear in the order of their first match. The top-level
+`status` is that of the first failed match, and the top-level `diagnostics`
+holds only the compiler's messages. Any failed match fails the suite, because
+passing it is the condition for entering the tournament. Success exits with
+code 0, a submission compilation error with code 1, and all other failures with
+code 2. A timed-out match takes the full 5 seconds, so a submission that hangs
+in every match keeps the command running for about six minutes.
 
 `baselines` performs the same file, size, UTF-8, and pragma preflight as
 `validate`, then compiles the submission once to machine code under the same

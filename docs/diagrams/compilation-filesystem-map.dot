@@ -257,7 +257,7 @@ digraph CompilationFilesystemMap {
       baseline_cleanup [
         fillcolor="#F2F4F7",
         color="#667085",
-        label=<<B>REPORT OR FIRST FAILURE; DIRECTORY DISAPPEARS</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">withSystemTempDirectory</FONT><BR/><FONT POINT-SIZE="9">deletes sources, interfaces, objects, executable, and any probe subtree.</FONT>>
+        label=<<B>REPORT OR BUILD FAILURE; DIRECTORY DISAPPEARS</B><BR/><FONT FACE="Consolas" POINT-SIZE="9">withSystemTempDirectory</FONT><BR/><FONT POINT-SIZE="9">deletes sources, interfaces, objects, executable, and any probe subtree.</FONT>>
       ];
 
       baseline_setup -> baseline_objects [label="GHC --make, ObjectCode"];
