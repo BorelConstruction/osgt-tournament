@@ -161,14 +161,20 @@ data LimitedRun
 compileTimeoutSeconds :: Int
 compileTimeoutSeconds = 30
 
+-- | The wall-clock limit of one development match process, which holds both
+-- final runs. Seventy matches at this limit take about three and a half
+-- minutes, so even a submission that times out in every match gets its report
+-- within a five-minute command limit such as the generation loop's. The runs
+-- of real strategies take tens of milliseconds. Model-facing output does not
+-- state this limit.
 matchTimeoutSeconds :: Int
-matchTimeoutSeconds = 5
+matchTimeoutSeconds = 3
 
 -- | The heap cap of every match process, in megabytes. A strategy that does
 -- not hoard memory needs a small fraction of it. A run that keeps an endless
--- structure alive reaches it in about a second and a half, well within the
--- match time limit. Like the time limit, model-facing output does not state
--- it.
+-- structure alive reaches it in about a second and a half, half the match time
+-- limit, so it fails as @memory_limit@ rather than @timeout@. Like the time
+-- limit, model-facing output does not state it.
 matchMemoryLimitMegabytes :: Int
 matchMemoryLimitMegabytes = 256
 

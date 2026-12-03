@@ -205,7 +205,7 @@ match. Failures before match execution omit this field even when the option
 was supplied.
 
 The fixed compilation timeout is 30 seconds, the fixed timeout for each match
-child process is 5 seconds, and each match process has a fixed heap cap of
+child process is 3 seconds, and each match process has a fixed heap cap of
 256 MB. Status is one of `ok`, `compile_error`, `link_error`, `runtime_error`,
 `simulation_limit`, `memory_limit`, `timeout`, or `error`.
 `simulation_limit` means a final bot run started more simulate calls than the
@@ -244,8 +244,8 @@ be read. Entries appear in the order of their first match. The top-level
 holds only the compiler's messages. Any failed match fails the suite, because
 passing it is the condition for entering the tournament. Success exits with
 code 0, a submission compilation error with code 1, and all other failures with
-code 2. A timed-out match takes the full 5 seconds, so a submission that hangs
-in every match keeps the command running for about six minutes.
+code 2. A timed-out match takes the full 3 seconds, so a submission that hangs
+in every match keeps the command running for about three and a half minutes.
 
 `baselines` performs the same file, size, UTF-8, and pragma preflight as
 `validate`, then compiles the submission once to machine code under the same

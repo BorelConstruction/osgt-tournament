@@ -752,11 +752,50 @@ feedback on most of the suite. A submission that failed in match 1, for
 example, learned nothing about the other six baselines. Running the remaining
 matches cannot change the earlier ones: each match runs in a new process
 whose random values depend only on the seeds and its match ID. The cost is
-time. A timed-out match takes the full five seconds, so a submission that
-hangs in every match makes the command run for about six minutes (352 seconds
-measured, against about two seconds when it stopped at the first match). A
-submission whose runs all go over the memory cap takes about two minutes
-(112 seconds measured). Callers must allow for this.
+time, because a timed-out match takes the full match time limit. Under the
+original five-second limit, a submission that hung in every match kept the
+command running for about six minutes (352 seconds measured). When the command
+stopped at the first failure, the same submission had taken about seven
+seconds: one timeout plus about two seconds of compilation. (An earlier version
+of this paragraph said about two seconds, which is the length of a whole run in
+which every match finishes.) Six minutes is longer than the generation loop
+lets one command run, so the limit is now three seconds (below). A submission
+whose runs all go over the memory cap takes about two minutes (112 seconds
+measured); the time limit does not change that.
+
+**Three-second match limit (decided 2026-12-03).** The development match time
+limit went from five to three seconds, so that a complete report always arrives
+within a five-minute limit on one command, such as the generation loop's 300
+seconds. Seventy matches at three seconds take at most three and a half minutes
+plus compilation: a submission that hangs in every match took 213 seconds
+(measured). The bound also holds for a submission whose matches all pass
+slowly, which the five-second limit did not bound: seventy matches just under
+five seconds take about six minutes without a single failure. Compilation adds
+about two seconds in practice, and each compilation step keeps its own
+30-second limit.
+
+Real strategies come nowhere near the new limit. In the 2026-11-27 tournament,
+the 3,800 runs of the 20 submitted strategies took 12 ms at the median and
+52 ms at most; the heaviest simulator, at 6,765 simulate calls, took 42 ms.
+Each of these strategies passes the suite in 1.9 to 2.7 seconds. A match whose
+submission run uses the whole simulate-call limit on trivial simulations takes
+about 0.13 seconds, and at the rate of the heaviest real strategy a run of that
+many calls would take about half a second, so the call limit, not the clock,
+still ends runs that simulate heavily. Memory leaves the smallest margin: a run
+that hoards reaches the heap cap in about 1.5 seconds (Section 8.7), half the
+limit. On a machine about twice as slow, such a run would hit the time limit
+first and be reported as `timeout` instead of `memory_limit`, and the
+memory-limit test would fail there. A lower time limit would need a lower heap
+cap as well.
+
+Two alternatives were set aside. Skipping a baseline's remaining matches after
+its first timeout bounds only the case where every match hangs, and drops the
+feedback from those matches. A total time budget for the command bounds every
+case, but a submission whose matches all pass slowly would then fail the
+suite, and the baselines last in the schedule would lose their feedback first.
+The tournament's `run_timeout_seconds` is a separate setting that limits one
+run rather than a whole match, and it is unchanged. Like the old value, the
+new limit is not reported to models.
 
 Passing the development suite is the requirement for taking part in the
 tournament (decided 2026-11-19), so any failed match still makes the report
@@ -1326,9 +1365,9 @@ It always emits one JSON object and always runs the complete
 human-output mode, baseline selector, or option for changing repetitions,
 randomness, depth, or limits. The fixed submission-compilation timeout is 30
 seconds, as is the timeout for each runner compiler or linker invocation. Each
-match has a fixed 5-second wall-clock timeout, each final bot run the fixed
-simulate-call limit of Section 8.6, and each match process the 256 MB heap cap
-of Section 8.7.
+match has a fixed 3-second wall-clock timeout (5 seconds until 2026-12-03; see
+Section 15), each final bot run the fixed simulate-call limit of Section 8.6,
+and each match process the 256 MB heap cap of Section 8.7.
 
 The validation and baseline-build paths share one source-preparation preflight:
 the `.hs` requirement, 1 MiB limit, UTF-8 decoding, literal `{-#` rejection,
@@ -1442,8 +1481,8 @@ checks each child's stops against the seeds file.
 Each run has its own wall-clock limit of `run_timeout_seconds`, which includes
 process start-up. Separate processes give a failure to one run while the other
 run still produces its action, which the scoring rule needs. For the same pair
-of bots, a per-run limit of the same length is never stricter than the
-development suite's 5-second limit per match.
+of bots, a per-run limit of three seconds or more is never stricter than the
+development suite's three-second limit per match.
 
 **Failures.** A run that throws an exception is `error`. This includes an
 exception raised by a bot it simulated, because `simulate` does not catch

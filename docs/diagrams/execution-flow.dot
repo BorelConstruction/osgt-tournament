@@ -154,30 +154,26 @@ digraph ExecutionFlow {
   retain [
     label=<<B>Parse and retain MatchRecord</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">parseChildResult; normalizeMatch</FONT>>
   ];
-  timeout_stop [
+  record_failure [
     fillcolor="#F7DDDD",
     color="#A84949",
-    label=<<B>Stop: timeout</B><BR/>5-second match limit;<BR/>retain completed matches>
+    label=<<B>Record MatchFailure; no record</B><BR/>timeout (3-second match limit), runtime_error,<BR/>simulation_limit, memory_limit, or error<BR/><FONT FACE="Consolas" POINT-SIZE="10">runDevelopmentMatch</FONT>>
   ];
-  runtime_stop [
-    fillcolor="#F7DDDD",
-    color="#A84949",
-    label=<<B>Stop: runtime_error</B><BR/>child exits nonzero;<BR/>retain completed matches>
-  ];
-  protocol_stop [
-    fillcolor="#F7DDDD",
-    color="#A84949",
-    label=<<B>Stop: error</B><BR/>bad runner protocol;<BR/>retain completed matches>
+  next_match [
+    shape=point,
+    width=0.07,
+    color="#3D7650",
+    fillcolor="#3D7650"
   ];
   summarize [
     fillcolor="#DDEFE3",
     color="#3D7650",
-    label=<<B>Summarize completed records</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">makeReport; summarizeMatches</FONT>>
+    label=<<B>Summarize completed records;</B><BR/><B>group failures</B><BR/><FONT FACE="Consolas" POINT-SIZE="10">matchesReport; summarizeMatches; groupFailures</FONT>>
   ];
   baseline_match_output [
     fillcolor="#E9E4F3",
     color="#6E5D88",
-    label=<<B>Encode BaselineReport as JSON</B><BR/>complete or partial match results<BR/><FONT FACE="Consolas" POINT-SIZE="10">encodeBaselineReport</FONT>; exit 0 or 2>
+    label=<<B>Encode BaselineReport as JSON</B><BR/>completed matches and failure groups<BR/><FONT FACE="Consolas" POINT-SIZE="10">encodeBaselineReport</FONT>; exit 0 or 2>
   ];
 
   { rank=same; validate_cli; baselines_cli; }
@@ -187,10 +183,10 @@ digraph ExecutionFlow {
   { rank=same; typecheck_probe; object_probe; clean; baseline_compile_output; }
   { rank=same; runner_compile; baseline_build_output; }
   { rank=same; summarize; match_loop; }
-  { rank=same; runtime_stop; protocol_stop; timeout_stop; retain; }
+  { rank=same; record_failure; retain; }
 
   validate_early_output -> typecheck -> object_compile -> baseline_preflight_output [style=invis, weight=100];
-  runtime_stop -> protocol_stop -> timeout_stop -> retain [style=invis, weight=100];
+  record_failure -> retain [style=invis, weight=100];
 
   validate_cli -> parse_validate;
   baselines_cli -> parse_baselines;
@@ -222,14 +218,11 @@ digraph ExecutionFlow {
 
   more_matches -> match_loop [label="yes", color="#3D7650", fontcolor="#315F41"];
   match_loop -> run_match;
-  run_match -> retain [label="valid six-field result"];
-  retain -> more_matches [label="next", color="#3D7650", fontcolor="#315F41", constraint=false, tailport=e, headport=e];
-  run_match -> timeout_stop [label="timeout", color="#A84949", fontcolor="#8C3434"];
-  run_match -> runtime_stop [label="nonzero exit", color="#A84949", fontcolor="#8C3434"];
-  run_match -> protocol_stop [label="malformed output", color="#A84949", fontcolor="#8C3434"];
+  run_match -> retain [label="ok result line"];
+  run_match -> record_failure [label="timeout, nonzero exit,\nlimit line, or bad output", color="#A84949", fontcolor="#8C3434"];
+  retain -> next_match [color="#3D7650"];
+  record_failure -> next_match [color="#A84949"];
+  next_match -> more_matches [label="next match", color="#3D7650", fontcolor="#315F41", constraint=false, tailport=e, headport=e];
   more_matches -> summarize [label="no"];
-  timeout_stop -> baseline_match_output [color="#A84949"];
-  runtime_stop -> baseline_match_output [color="#A84949"];
-  protocol_stop -> baseline_match_output [color="#A84949"];
   summarize -> baseline_match_output;
 }

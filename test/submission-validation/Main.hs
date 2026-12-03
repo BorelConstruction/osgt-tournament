@@ -490,7 +490,7 @@ testPromptHiddenValues context = do
         (not (hidden `isInfixOf` text))
 
 -- | Ways the development values could be written. The memory cap (256 MB) and
--- match time limit (5 seconds) are fixed in SubmissionBenchmarks, which the
+-- match time limit (3 seconds) are fixed in SubmissionBenchmarks, which the
 -- tests cannot import, so those two are repeated here.
 hiddenValueTexts :: [String]
 hiddenValueTexts =
@@ -500,8 +500,8 @@ hiddenValueTexts =
   , show developmentSimulateCallLimit
   , groupThousands developmentSimulateCallLimit
   , "256"
-  , "5 s"
-  , "5 second"
+  , "3 s"
+  , "3 second"
   ]
   where
     probability = developmentSimulationDepthStopProbability
