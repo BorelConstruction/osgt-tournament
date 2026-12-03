@@ -46,6 +46,13 @@ if a strategy you simulate fails, your own run fails.
 
 In the tournament, a strategy whose run fails is scored as if it had played D.
 
+## Baseline runs
+
+Each baseline run replays the same matches with the same random values, so
+testing an unchanged strategy again gives the same results. The only exception
+is a match that comes close to the time limit, which can finish in one
+baseline run and not in the next. The tournament uses different random values.
+
 ## API
 
 ```haskell

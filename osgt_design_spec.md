@@ -1505,8 +1505,8 @@ repository, located from its executable as the validator does, never from
 the caller's directory:
 
 - `prompt/api.md`: the submission file rules, how simulation and the call
-  budget work, what makes a run fail and how a failure scores, the API
-  signatures, and examples;
+  budget work, what makes a run fail and how a failure scores, that repeated
+  baseline runs give the same results, the API signatures, and examples;
 - `prompt/Baselines.hs`: `core/Baselines.hs` without comments. The comments
   cite literature, which the team keeps out of the prompt, and describe the
   runner.
@@ -1532,6 +1532,16 @@ Choices in the wording of `api.md`, made with the researcher:
 - Rules that belong to the generation loop, such as the requirement that an
   entry pass `baselines`, and the statuses in the baselines report, are left
   to the loop's own prompt.
+- Added 2026-12-03: a "Baseline runs" section says that each baseline run
+  replays the same matches with the same random values, so testing an
+  unchanged strategy again gives the same results, except for a match that
+  comes close to the time limit, and that the tournament uses different
+  random values. The development seeds and match IDs are fixed (Section 9),
+  and models get only a few baseline runs: one pilot run spent the third of
+  its five on an unchanged file "to check consistency". The text states the
+  consequence, not the seeds. Repeatability is a property of the development
+  suite, which this repository owns, so it is stated here rather than left to
+  the loop's prompt.
 
 The validation tests keep the files consistent with the code. They wrap every
 example in a minimal submission and require the validator to accept it. They

@@ -439,8 +439,9 @@ generation loop appends the files to its prompt, for example with
 `for f in $(osgt prompt); do cat "$f" >> prompt; done`.
 
 - `prompt/api.md` gives the submission file rules, how simulation and the call
-  budget work, what makes a run fail and how a failure scores, the API, and
-  short examples. It does not state the stop probability or any limit.
+  budget work, what makes a run fail and how a failure scores, that repeated
+  baseline runs give the same results, the API, and short examples. It does
+  not state the stop probability or any limit.
 - `prompt/Baselines.hs` is `core/Baselines.hs` without its comments.
 
 The validation tests compile every example in `api.md` as a submission, check
