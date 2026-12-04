@@ -280,6 +280,7 @@ matches or scores. Every field is required:
   "simulation_depth_stop_probability": "1/6",
   "simulate_call_limit": 1000000,
   "include_self_play": false,
+  "include_baselines": false,
   "run_timeout_seconds": 5,
   "run_memory_limit_megabytes": 256,
   "strategies": [
@@ -291,20 +292,31 @@ matches or scores. Every field is required:
 
 Relative strategy paths are resolved against the configuration file's
 directory. Strategy IDs must be unique and use 1 to 128 letters, digits, `.`,
-`_`, or `-`. The stop probability must be an exact fraction `"n/d"`.
+`_`, or `-`, and they may not begin with `baseline-`, which names the
+baselines. The stop probability must be an exact fraction `"n/d"`.
 `simulate_call_limit` is the most simulate calls one final bot run may make,
 counting calls at every nesting level and calls that stop; it must be at
 least 1. `run_memory_limit_megabytes` caps the heap of the process that
 performs one final bot run; it must be at least 32. Unknown fields are
 rejected, so a misspelled setting cannot be ignored.
 
-Only the listed strategies play; the development baselines do not take part.
-Each pair of different strategies plays `repetitions_per_pair` matches. With
-`include_self_play`, each strategy also plays that many matches against its own
+Only the listed strategies play, unless `include_baselines` is true. Then the
+seven development baselines that `baselines` uses also enter, after the
+strategies, as `baseline-cooperate`, `baseline-defect`, `baseline-fair`,
+`baseline-coin_toss`, `baseline-epsilon_naive_fair`, `baseline-exploit`, and
+`baseline-punish`. They play every strategy and each other, under the same
+settings, limits, and failure rule as the strategies.
+
+Each pair of different entrants plays `repetitions_per_pair` matches. With
+`include_self_play`, each entrant also plays that many matches against its own
 copy. Bots cannot tell which position they occupy, so each pair is listed once,
-with the strategy that comes first in the configuration as player A. Match IDs
-count from 1 in that order, so the match list depends only on the
-configuration.
+with the entrant that comes first as player A: the strategies in configuration
+order, then the baselines. Match IDs count from 1, first over the pairs of
+strategies and then over the pairs that include a baseline, so the match list
+depends only on the configuration. The strategies' own matches therefore get
+the same IDs, and the same seeds, with or without baselines: with the same
+seeds file, a run with `include_baselines` repeats every match of the run
+without it and adds the matches that involve a baseline.
 
 The seeds file holds the two secret master seeds in the format printed by the
 command under [Seeds and match IDs](#seeds-and-match-ids):
@@ -324,7 +336,8 @@ The output directory must not exist yet. The command creates it and writes:
 The command first compiles every strategy under the same restrictions as
 `validate`. If any strategy fails to compile, no match is played: the report
 has status `compile_error` and the command exits with code 1. Otherwise it
-links all strategies into one runner and plays the matches one at a time.
+links all strategies, followed by the baselines when they enter, into one
+runner and plays the matches one at a time.
 
 Each match's two final bot runs happen in separate child processes. Each run
 has its own wall-clock limit of `run_timeout_seconds`, which includes process
@@ -366,12 +379,16 @@ Each line of `matches.jsonl` contains `match_id`, `repetition`,
 - the compiler, the randomness format version, and the settings;
 - the planned and completed match counts;
 - for each strategy, its configured path, source SHA-256, and compile result;
-- one result per strategy: matches played, final bot runs, `total_payoff`,
-  `mean_payoff`, and runs by outcome.
+- `baselines`: the IDs of the baselines that entered, an empty list without
+  `include_baselines`;
+- one result per entrant, strategies first and then baselines: matches played,
+  final bot runs, `total_payoff`, `mean_payoff`, and runs by outcome.
 
-A strategy's total adds up its payoff from every match. In a match against its
-own copy it receives the mean of the two positions' payoffs, so its copy counts
-as one opponent, like every other strategy.
+A strategy's total adds up its payoff from every match, including matches
+against baselines when they entered; `matches.jsonl` lets an analysis leave
+those out. In a match against its own copy an entrant receives the mean of the
+two positions' payoffs, so its copy counts as one opponent, like every other
+entrant.
 
 If the tournament itself fails, for example because the runner returns a
 malformed response, play stops. The report then has status `error` and the

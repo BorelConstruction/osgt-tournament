@@ -6,11 +6,15 @@
 module TournamentConfig
   ( TournamentConfig (..)
   , StrategyEntry (..)
+  , baselineEntrantIds
+  , configBaselineCount
+  , configEntrantIds
   , readTournamentConfig
   , readTournamentSeeds
   , rationalText
   ) where
 
+import Baselines (Baseline (baselineName), baselineNameText, baselines)
 import Control.Exception (IOException, try)
 import Data.Aeson (Value, eitherDecodeStrict', withObject, (.:))
 import qualified Data.Aeson.Key as Key
@@ -19,7 +23,7 @@ import Data.Aeson.Types (Object, Parser, parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit, isSpace)
-import Data.List (intercalate, nub, sort, stripPrefix)
+import Data.List (intercalate, isPrefixOf, nub, sort, stripPrefix)
 import Data.Ratio (denominator, numerator, (%))
 import System.Directory (makeAbsolute)
 import System.FilePath (takeDirectory, (</>))
@@ -37,6 +41,9 @@ data TournamentConfig = TournamentConfig
   , -- | The most simulate calls one final bot run may make.
     configSimulateCallLimit :: !Int
   , configIncludeSelfPlay :: !Bool
+  , -- | Whether the development baselines enter as well, after the
+    -- strategies (see 'configEntrantIds').
+    configIncludeBaselines :: !Bool
   , -- | Wall-clock limit for one final bot run, including process start-up.
     configRunTimeoutSeconds :: !Int
   , -- | Heap cap of the process that performs one final bot run.
@@ -44,6 +51,32 @@ data TournamentConfig = TournamentConfig
   , -- | Strategies in configuration order, which fixes the match list.
     configStrategies :: [StrategyEntry]
   }
+
+-- | The IDs of every entrant, in position order: the configured strategies,
+-- then the development baselines when the configuration includes them.
+configEntrantIds :: TournamentConfig -> [String]
+configEntrantIds config =
+  map strategyId (configStrategies config)
+    ++ (if configIncludeBaselines config then baselineEntrantIds else [])
+
+-- | How many baselines enter: all of them or none.
+configBaselineCount :: TournamentConfig -> Int
+configBaselineCount config
+  | configIncludeBaselines config = length baselines
+  | otherwise = 0
+
+-- | The development baselines' tournament IDs, in the order of
+-- 'Baselines.baselines', which is also their order in the runner.
+baselineEntrantIds :: [String]
+baselineEntrantIds =
+  [ baselineIdPrefix ++ baselineNameText (baselineName baseline)
+  | baseline <- baselines
+  ]
+
+-- | Reserved for the baselines, so an ID alone tells whether an entrant is a
+-- baseline.
+baselineIdPrefix :: String
+baselineIdPrefix = "baseline-"
 
 data StrategyEntry = StrategyEntry
   { strategyId :: !String
@@ -58,6 +91,7 @@ data RawConfig = RawConfig
   , rawStopProbability :: String
   , rawSimulateCallLimit :: Int
   , rawIncludeSelfPlay :: Bool
+  , rawIncludeBaselines :: Bool
   , rawRunTimeoutSeconds :: Int
   , rawRunMemoryLimitMegabytes :: Int
   , rawStrategies :: [(String, FilePath)]
@@ -93,6 +127,7 @@ readTournamentConfig configPath = do
                       , configStopProbability = stopProbability
                       , configSimulateCallLimit = rawSimulateCallLimit raw
                       , configIncludeSelfPlay = rawIncludeSelfPlay raw
+                      , configIncludeBaselines = rawIncludeBaselines raw
                       , configRunTimeoutSeconds = rawRunTimeoutSeconds raw
                       , configRunMemoryLimitMegabytes = rawRunMemoryLimitMegabytes raw
                       , configStrategies =
@@ -116,6 +151,7 @@ parseRawConfig =
       , "simulation_depth_stop_probability"
       , "simulate_call_limit"
       , "include_self_play"
+      , "include_baselines"
       , "run_timeout_seconds"
       , "run_memory_limit_megabytes"
       , "strategies"
@@ -127,6 +163,7 @@ parseRawConfig =
       <*> fields .: "simulation_depth_stop_probability"
       <*> fields .: "simulate_call_limit"
       <*> fields .: "include_self_play"
+      <*> fields .: "include_baselines"
       <*> fields .: "run_timeout_seconds"
       <*> fields .: "run_memory_limit_megabytes"
       <*> mapM parseStrategy strategyValues
@@ -167,11 +204,20 @@ checkRawConfig raw
         )
   | null identifiers =
       Left "strategies must list at least one strategy"
-  | not (rawIncludeSelfPlay raw) && length identifiers < 2 =
-      Left "without self-play, a tournament needs at least two strategies"
+  -- With baselines, even a single strategy has opponents.
+  | not (rawIncludeSelfPlay raw)
+      && not (rawIncludeBaselines raw)
+      && length identifiers < 2 =
+      Left "without self-play or baselines, a tournament needs at least two strategies"
   | any (not . validIdentifier) identifiers =
       Left
         "each strategy id must be 1 to 128 characters long and use only letters, digits, '.', '_', or '-'"
+  | any (baselineIdPrefix `isPrefixOf`) identifiers =
+      Left
+        ( "strategy ids may not begin with "
+            ++ show baselineIdPrefix
+            ++ ", which names the development baselines"
+        )
   | length (nub identifiers) /= length identifiers =
       Left "strategy ids must be unique"
   | any (null . snd) (rawStrategies raw) =

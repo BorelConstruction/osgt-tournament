@@ -27,6 +27,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
 import Data.Foldable (toList)
+import Data.List (tails)
 import qualified Data.Map.Strict as Map
 import Data.Ratio ((%))
 import Match
@@ -113,6 +114,8 @@ runAllTests = do
   let context = TestContext {osgtExecutable = executable}
   runNamed "plays a round-robin and scores failed runs as defection" $
     testRoundRobin context
+  runNamed "adds the development baselines after the strategies" $
+    testBaselines context
   runNamed "times out a non-terminating run without stopping the match" $
     testTimeout context
   runNamed "ends a run over the simulate-call limit and scores it as defection" $
@@ -200,6 +203,90 @@ testRoundRobin context =
       "the same seeds and configuration repeat every match"
       (map withoutRuntime rows)
       (map withoutRuntime repeatedRows)
+
+-- | With @include_baselines@, the seven development baselines enter after the
+-- strategies. The strategies' own matches keep their IDs and therefore their
+-- seeds, so they repeat the tournament without baselines exactly; every match
+-- that involves a baseline follows.
+testBaselines :: TestContext -> IO ()
+testBaselines context =
+  withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
+    let strategies = [("cooperate", "cooperate.hs"), ("fair", "fair.hs")]
+        entrants = map fst strategies ++ baselineIds
+    seedsPath <- writeSeeds directory
+    withoutConfig <- writeConfigWithBaselines False directory "without.json" 2 False 5 strategies
+    withConfig <- writeConfigWithBaselines True directory "with.json" 2 False 5 strategies
+    withoutResult <- runTournament context withoutConfig seedsPath (directory </> "without")
+    assertEqual "exit code without baselines" ExitSuccess (commandExitCode withoutResult)
+    result <- runTournament context withConfig seedsPath (directory </> "with")
+    assertEqual "exit code with baselines" ExitSuccess (commandExitCode result)
+
+    report <- requireObject "report" (commandReport result)
+    -- Two strategies and seven baselines make 36 pairs, each played twice.
+    assertField "planned matches" "planned_matches" (toNumber 72) report
+    assertField "completed matches" "completed_matches" (toNumber 72) report
+    assertField "baseline IDs" "baselines" (toJSON baselineIds) report
+    settings <- requireField "settings" report >>= requireObject "settings"
+    assertField "include_baselines setting" "include_baselines" (toJSON True) settings
+    compiled <- requireArrayField "strategies" report
+    assertEqual "only the configured strategies are compiled" 2 (length compiled)
+
+    rows <- readMatchRows (directory </> "with")
+    assertEqual "match IDs" [1 .. 72] (map rowMatchId rows)
+    let pairsInOrder =
+          [("cooperate", "fair")]
+            ++ [(strategy, baseline) | strategy <- map fst strategies, baseline <- baselineIds]
+            ++ [(earlier, later) | earlier : rest <- tails baselineIds, later <- rest]
+    assertEqual
+      "the strategies' pair first, then every pair with a baseline"
+      (concatMap (replicate 2) pairsInOrder)
+      [(rowStrategyA row, rowStrategyB row) | row <- rows]
+    forM_ rows $ \row -> do
+      checkRowConsistency row
+      assertEqual
+        ("match " ++ show (rowMatchId row) ++ " statuses")
+        ("ok", "ok")
+        (rowStatusA row, rowStatusB row)
+      checkUnconditional row (rowStrategyA row) (rowActionA row) (rowSimulateCallsA row)
+      checkUnconditional row (rowStrategyB row) (rowActionB row) (rowSimulateCallsB row)
+
+    withoutRows <- readMatchRows (directory </> "without")
+    assertEqual "matches without baselines" 2 (length withoutRows)
+    assertEqual
+      "the strategies' matches repeat the tournament without baselines"
+      (map withoutRuntime withoutRows)
+      (map withoutRuntime (take (length withoutRows) rows))
+
+    results <- requireArrayField "results" report >>= mapM (requireObject "result")
+    resultIds <- mapM (requireField "id") results
+    assertEqual "one result per entrant, baselines last" (map toJSON entrants) resultIds
+    forM_ (zip entrants results) $ \(identifier, entrantResult) ->
+      assertField
+        (Text.unpack identifier ++ " total payoff")
+        "total_payoff"
+        (toNumber (expectedTotal identifier rows))
+        entrantResult
+  where
+    -- The unconditional bots, fixture or baseline, never simulate.
+    checkUnconditional row entrant action calls
+      | entrant `elem` ["cooperate", "baseline-cooperate"] =
+          assertEqual (label row entrant) (Just "cooperate", Just 0) (action, calls)
+      | entrant == "baseline-defect" =
+          assertEqual (label row entrant) (Just "defect", Just 0) (action, calls)
+      | otherwise = pure ()
+    label row entrant = "match " ++ show (rowMatchId row) ++ " " ++ Text.unpack entrant
+
+-- | The development baselines' tournament IDs, in their runner order.
+baselineIds :: [Text]
+baselineIds =
+  [ "baseline-cooperate"
+  , "baseline-defect"
+  , "baseline-fair"
+  , "baseline-coin_toss"
+  , "baseline-epsilon_naive_fair"
+  , "baseline-exploit"
+  , "baseline-punish"
+  ]
 
 -- | Each row's scored actions and payoffs follow from its run statuses, and a
 -- simulate-call count is present exactly for runs whose child reported one.
@@ -453,6 +540,22 @@ testInvalidInputs context =
     expectFailure "too small a memory limit" "configuration" =<<
       runTournament context tinyMemory seedsPath (directory </> "out-tiny-memory")
 
+    missingBaselines <-
+      writeRawConfig
+        directory
+        "no-baselines-field.json"
+        (withoutField "include_baselines" (baseConfig [("repetitions_per_pair", toNumber 1)]))
+    expectFailure "missing include_baselines" "configuration" =<<
+      runTournament context missingBaselines seedsPath (directory </> "out-no-baselines-field")
+
+    reservedId <- writeConfig directory "reserved.json" 1 True 5 [("baseline-fair", "cooperate.hs")]
+    expectFailure "a strategy ID that claims a baseline's prefix" "configuration" =<<
+      runTournament context reservedId seedsPath (directory </> "out-reserved")
+
+    lonely <- writeConfig directory "lonely.json" 1 False 5 [("cooperate", "cooperate.hs")]
+    expectFailure "one strategy without self-play or baselines" "configuration" =<<
+      runTournament context lonely seedsPath (directory </> "out-lonely")
+
     let malformedSeeds = directory </> "malformed-seeds.txt"
         secretLookingText = "depth=" ++ take 63 depthSeedHex
     writeFile malformedSeeds (secretLookingText ++ "\nbot=" ++ botSeedHex ++ "\n")
@@ -484,6 +587,9 @@ testInvalidInputs context =
           ]
             ++ [ "include_self_play" .= True
                | "include_self_play" `notElem` map fst overrides
+               ]
+            ++ [ "include_baselines" .= False
+               | "include_baselines" `notElem` map fst overrides
                ]
             ++ [ "run_timeout_seconds" .= (5 :: Int)
                | "run_timeout_seconds" `notElem` map fst overrides
@@ -542,9 +648,15 @@ runOsgt context arguments = do
       , commandStandardError = standardError
       }
 
--- | Write a configuration whose strategy paths point at the fixtures.
+-- | Write a configuration whose strategy paths point at the fixtures, without
+-- the development baselines.
 writeConfig :: FilePath -> FilePath -> Int -> Bool -> Int -> [(Text, FilePath)] -> IO FilePath
-writeConfig directory name repetitions selfPlay timeoutSeconds strategies = do
+writeConfig = writeConfigWithBaselines False
+
+-- | 'writeConfig', with or without the development baselines.
+writeConfigWithBaselines
+  :: Bool -> FilePath -> FilePath -> Int -> Bool -> Int -> [(Text, FilePath)] -> IO FilePath
+writeConfigWithBaselines includeBaselines directory name repetitions selfPlay timeoutSeconds strategies = do
   entries <-
     mapM
       ( \(identifier, fixture) -> do
@@ -560,11 +672,18 @@ writeConfig directory name repetitions selfPlay timeoutSeconds strategies = do
         , "simulation_depth_stop_probability" .= stopProbabilityText
         , "simulate_call_limit" .= simulateCallLimit
         , "include_self_play" .= selfPlay
+        , "include_baselines" .= includeBaselines
         , "run_timeout_seconds" .= timeoutSeconds
         , "run_memory_limit_megabytes" .= runMemoryLimitMegabytes
         , "strategies" .= entries
         ]
     )
+
+-- | Remove one field from a JSON object, to write a configuration that omits
+-- a required setting.
+withoutField :: Text -> Value -> Value
+withoutField key (Object fields) = Object (KeyMap.delete (Key.fromText key) fields)
+withoutField _ value = value
 
 writeRawConfig :: FilePath -> FilePath -> Value -> IO FilePath
 writeRawConfig directory name value = do

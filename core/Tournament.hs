@@ -4,6 +4,7 @@
 module Tournament
   ( PlannedMatch (..)
   , planRoundRobin
+  , planTournament
   , RunFailure (..)
   , RunOutcome (..)
   , scoredAction
@@ -17,8 +18,9 @@ import qualified Data.List as List
 import Game (Action (C, D), payoff)
 import TournamentSeeds (MatchId (..))
 
--- | One row of the fixed match list. A strategy is identified by its
--- zero-based position in the tournament configuration.
+-- | One row of the fixed match list. An entrant is identified by its
+-- zero-based position: the configured strategies come first, in configuration
+-- order, followed by any built-in baselines (see 'planTournament').
 data PlannedMatch = PlannedMatch
   { plannedMatchId :: !MatchId
   , plannedRepetition :: !Int
@@ -34,13 +36,37 @@ data PlannedMatch = PlannedMatch
 -- and 11-12 are z vs z. An ID therefore depends only on the configuration,
 -- not on the order in which matches run.
 planRoundRobin :: Int -> Int -> Bool -> [PlannedMatch]
-planRoundRobin strategyCount repetitions includeSelfPlay =
+planRoundRobin strategyCount = planTournament strategyCount 0
+
+-- | The match list when @baselineCount@ built-in baselines enter alongside
+-- @strategyCount@ configured strategies, at positions @strategyCount@ onwards.
+-- Every pair of entrants plays, under the same self-play rule.
+--
+-- The matches among the configured strategies come first, exactly as
+-- 'planRoundRobin' lists them, so they keep their IDs, and therefore their
+-- seeds, whether or not baselines take part. With the same seeds, a tournament
+-- with baselines repeats every match of the one without and adds the matches
+-- that involve a baseline. Those follow in the same pair order, with IDs
+-- continuing from there. For example, with strategies [x, y, z], one baseline
+-- b, one repetition, and no self-play, matches 1-3 are x vs y, x vs z, and
+-- y vs z, and matches 4-6 are x vs b, y vs b, and z vs b.
+planTournament :: Int -> Int -> Int -> Bool -> [PlannedMatch]
+planTournament strategyCount baselineCount repetitions includeSelfPlay =
   zipWith toPlannedMatch [1 ..] rows
   where
+    entrantCount = strategyCount + baselineCount
+    pairs =
+      [ (entrantA, entrantB)
+      | entrantA <- [0 .. entrantCount - 1]
+      , entrantB <- [entrantA + firstOpponentOffset .. entrantCount - 1]
+      ]
+    -- Baselines come after every strategy, so a pair includes a baseline
+    -- exactly when its second entrant is one.
+    (strategyPairs, baselinePairs) =
+      List.partition (\(_, entrantB) -> entrantB < strategyCount) pairs
     rows =
-      [ (repetition, strategyA, strategyB)
-      | strategyA <- [0 .. strategyCount - 1]
-      , strategyB <- [strategyA + firstOpponentOffset .. strategyCount - 1]
+      [ (repetition, entrantA, entrantB)
+      | (entrantA, entrantB) <- strategyPairs ++ baselinePairs
       , repetition <- [1 .. repetitions]
       ]
     firstOpponentOffset = if includeSelfPlay then 0 else 1
@@ -124,11 +150,12 @@ data StrategySummary = StrategySummary
   }
   deriving (Eq, Show)
 
--- | Summarize each of @strategyCount@ strategies, in configuration order.
+-- | Summarize each of @entrantCount@ entrants, in position order: the
+-- configured strategies, then any baselines.
 summarizeStrategies :: Int -> [CompletedMatch] -> [StrategySummary]
-summarizeStrategies strategyCount completedMatches =
+summarizeStrategies entrantCount completedMatches =
   [ List.foldl' (addMatch index) emptySummary completedMatches
-  | index <- [0 .. strategyCount - 1]
+  | index <- [0 .. entrantCount - 1]
   ]
 
 emptySummary :: StrategySummary

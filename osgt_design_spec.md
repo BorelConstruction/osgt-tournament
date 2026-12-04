@@ -1017,7 +1017,9 @@ The final tournament must not provide revision opportunities to the generating L
 This keeps strategy-generation capability separate from repeated adaptation across meta-rounds.
 
 Section 31 records the implemented tournament. For now it includes only the
-submitted strategies; reference strategies (step 2) do not take part.
+submitted strategies; reference strategies (step 2) do not take part. An
+option adds the development baselines (Section 31), which models saw during
+development and which are therefore not the held-out set of Section 10.
 
 ## 20. Primary Metrics
 
@@ -1424,28 +1426,68 @@ It plays one round-robin among the strategies listed in a JSON configuration
 and writes its results to a new output directory. The README gives the file
 formats in full. The adopted rules are listed below.
 
-**Participants and pairings.** Only the configured strategies play. The
-development baselines and the held-out reference strategies of Section 10 do
-not take part. Each pair of different strategies plays `repetitions_per_pair`
-matches. When `include_self_play` is true, each strategy also plays that many
-matches against its own copy. The project specification recommends `false`
+**Participants and pairings.** By default only the configured strategies
+play. The held-out reference strategies of Section 10 never take part; the
+development baselines take part when `include_baselines` is true (see
+"Development baselines as entrants" below). Each pair of different entrants
+plays `repetitions_per_pair` matches. When `include_self_play` is true, each
+entrant also plays that many matches against its own copy. The project specification recommends `false`
 for the tournament, because no entrant plays against itself in a real
 competition. Same-model play still happens: strategies from different runs of
 one model meet as different entrants. (This section earlier recommended
 `true`, as a test of cooperation with an exact copy.) Bots cannot observe
-their position (Section 9), so each pair appears once. The strategy listed
-first in the configuration plays A.
+their position (Section 9), so each pair appears once. The entrant that comes
+first plays A: the strategies in configuration order, then the baselines.
 
 **Configuration.** The configuration must state every setting that affects
 matches or scores: the repetitions per pair, the simulation stop probability as
 an exact fraction, the simulate-call limit per run (`simulate_call_limit`, at
-least 1), self-play, the per-run time limit, and the per-run heap cap
+least 1), self-play, whether the development baselines enter
+(`include_baselines`), the per-run time limit, and the per-run heap cap
 (`run_memory_limit_megabytes`, at least 32; Section 8.7). It has no defaults and
-rejects unknown fields. Strategy IDs must be unique, and relative paths are
-read from the configuration file's directory.
+rejects unknown fields. Strategy IDs must be unique, may not begin with
+`baseline-`, and relative paths are read from the configuration file's
+directory.
+
+**Development baselines as entrants.** Added 2026-12-04 at the researcher's
+request. The generation prompt (in the other repository) tells models that the
+other entrants are strategies "written by AI models, plus some other
+programs", but the first full tournament, 100 generated strategies in the
+other repository's `tournaments/003`, had no other programs. There, 13 of 20
+claude-sonnet-5-5 strategies probed for unconditional cooperators or for
+exploiters, could only misfire, and took the bottom ranks. The option lets
+that tournament be repeated with programs that such probes were built for.
+
+- `include_baselines` is a required boolean, like every other setting, and
+  the summary's settings record it. A command-line flag was not used, because
+  the configuration must fix every setting that affects matches.
+- When it is true, the seven baselines of `Baselines.baselines`, the ones the
+  `baselines` command plays, enter after the strategies, in that list's
+  order, with IDs `baseline-` plus the baseline's name. Strategy IDs may not
+  use that prefix, so an ID alone tells a baseline from a strategy. The
+  summary lists the baseline IDs; their code is identified by the commit
+  (Section 17.5), not by a source hash.
+- Baselines are ordinary entrants: they play every strategy and each other,
+  follow the self-play setting, and run in child processes under the same
+  time, memory, and call limits and the same failure rule. The generated
+  runner takes them from the private runner package, after the submissions.
+- The matches among the strategies come first, exactly as without baselines,
+  and the matches that involve a baseline follow. Match IDs, and therefore
+  seeds, of the strategies' own matches do not change, so with the same seeds
+  file a run with baselines repeats every match of the run without them.
+  The difference between the two runs is then only the added matches.
+
+What the option measures differs from the held-out evaluation of Section 10.
+The models saw these baselines' source during development, and the prompt
+says "The baselines are simple test opponents, not the tournament entrants."
+A tournament with them rewards strategies tuned to known opponents, which
+Section 10 exists to prevent. Whether a run with baselines should count as a
+main result is a research decision; the option itself is off unless the
+configuration turns it on.
 
 **Match list.** Match IDs run from 1 in pair order and then repetition order,
-so the list depends only on the configuration. The command writes it to
+with the pairs of strategies before the pairs that include a baseline, so the
+list depends only on the configuration. The command writes it to
 `match-list.jsonl` before compiling anything. The rules of Section 17 still
 apply: generate the master seeds after the configuration is final, and never
 reuse them for other matches.
@@ -1518,8 +1560,8 @@ rule at the same time.
 
 **Records.** `summary.json`, which the command also prints, records the
 status, the compiler, the randomness format version (Section 17.2), the
-settings, and each strategy's configured path, source SHA-256, and compile
-result. It does not record git commits or the Cabal plan. Archive those
+settings, each strategy's configured path, source SHA-256, and compile
+result, and the IDs of any baselines that entered. It does not record git commits or the Cabal plan. Archive those
 separately as Section 17.5 requires. Running the same configuration with the
 same seeds and software repeats every stop decision and action, except for
 runs that finish close to their wall-clock limit.

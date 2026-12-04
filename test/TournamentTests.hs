@@ -24,6 +24,7 @@ import Tournament
   , RunOutcome (..)
   , StrategySummary (..)
   , planRoundRobin
+  , planTournament
   , scoredAction
   , scoredPayoffs
   , summarizeStrategies
@@ -33,6 +34,7 @@ runTournamentTests :: IO ()
 runTournamentTests = do
   testRoundRobinWithSelfPlay
   testRoundRobinWithoutSelfPlay
+  testTournamentWithBaselines
   testFailedRunsScoreAsDefection
   testStrategySummaries
   testFinalBotRunsReproduceRunMatch
@@ -61,6 +63,43 @@ testRoundRobinWithoutSelfPlay = do
     [(0, 1), (0, 1), (0, 2), (0, 2), (1, 2), (1, 2)]
     (map pairOf plan)
   assertEqual "a single strategy has no opponent" [] (planRoundRobin 1 3 False)
+
+-- | Baselines enter after the strategies, and the strategies' own matches
+-- come first with the IDs they would have without baselines.
+testTournamentWithBaselines :: IO ()
+testTournamentWithBaselines = do
+  forM_ [(count, repetitions, selfPlay) | count <- [1, 2, 3], repetitions <- [1, 2], selfPlay <- [False, True]] $
+    \(count, repetitions, selfPlay) ->
+      assertEqual
+        ("no baselines gives the plain round-robin for " ++ show (count, repetitions, selfPlay))
+        (planRoundRobin count repetitions selfPlay)
+        (planTournament count 0 repetitions selfPlay)
+  let plan = planTournament 3 1 1 False
+  assertEqual "match IDs with a baseline" [1 .. 6] (map matchNumber plan)
+  assertEqual
+    "the strategies' pairs first, then the pairs with the baseline"
+    [(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3)]
+    (map pairOf plan)
+  assertEqual
+    "the strategies' matches keep their IDs"
+    (planRoundRobin 3 1 False)
+    (take 3 plan)
+  let withSelfPlay = planTournament 2 2 2 True
+  assertEqual
+    "self-play applies to baselines too"
+    ( concatMap
+        (replicate 2)
+        [(0, 0), (0, 1), (1, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 2), (2, 3), (3, 3)]
+    )
+    (map pairOf withSelfPlay)
+  assertEqual
+    "repetitions with baselines"
+    (concat (replicate 10 [1, 2]))
+    (map plannedRepetition withSelfPlay)
+  assertEqual
+    "one strategy plays the baselines, which also play each other"
+    [(0, 1), (0, 2), (1, 2)]
+    (map pairOf (planTournament 1 2 1 False))
 
 testFailedRunsScoreAsDefection :: IO ()
 testFailedRunsScoreAsDefection = do

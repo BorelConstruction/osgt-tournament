@@ -2,10 +2,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | The @osgt tournament@ command. It compiles every configured strategy under
--- the same restrictions as @validate@, links all of them into one runner, and
--- plays the fixed round-robin match list one match at a time. Each final bot
--- run happens in its own child process with its own time limit, so a crash
--- or timeout belongs to one run, and the other run of the match still
+-- the same restrictions as @validate@, links all of them into one runner
+-- (followed by the development baselines when the configuration includes
+-- them), and plays the fixed round-robin match list one match at a time. Each
+-- final bot run happens in its own child process with its own time limit, so
+-- a crash or timeout belongs to one run, and the other run of the match still
 -- produces its action.
 module SubmissionTournament
   ( TournamentReport
@@ -79,7 +80,7 @@ import Tournament
   , RunFailure (..)
   , RunOutcome (..)
   , StrategySummary (..)
-  , planRoundRobin
+  , planTournament
   , scoredAction
   , scoredPayoffs
   , summarizeStrategies
@@ -87,6 +88,9 @@ import Tournament
 import TournamentConfig
   ( StrategyEntry (..)
   , TournamentConfig (..)
+  , baselineEntrantIds
+  , configBaselineCount
+  , configEntrantIds
   , rationalText
   , readTournamentConfig
   , readTournamentSeeds
@@ -196,12 +200,8 @@ runConfiguredTournament
 runConfiguredTournament config seeds outputDirectory = do
   let strategies = configStrategies config
       strategyCount = length strategies
-      plannedMatches =
-        planRoundRobin
-          strategyCount
-          (configRepetitionsPerPair config)
-          (configIncludeSelfPlay config)
-  writeMatchList outputDirectory strategies plannedMatches
+      plannedMatches = configuredMatchList config
+  writeMatchList outputDirectory (configEntrantIds config) plannedMatches
   toolchain <- discoverBuildToolchain
   withSystemTempDirectory "osgt-tournament-" $ \buildDirectory -> do
     compilations <-
@@ -224,6 +224,7 @@ runConfiguredTournament config seeds outputDirectory = do
             toolchain
             buildDirectory
             strategyCount
+            (configIncludeBaselines config)
             (configRunMemoryLimitMegabytes config)
         case runnerResult of
           Left diagnostics ->
@@ -252,13 +253,23 @@ runConfiguredTournament config seeds outputDirectory = do
                     , reportFailure = Just (FailureContext "match" (Just identifier))
                     }
 
+-- | The fixed match list of a configuration: every pair of entrants, with the
+-- matches among the configured strategies first ('planTournament').
+configuredMatchList :: TournamentConfig -> [PlannedMatch]
+configuredMatchList config =
+  planTournament
+    (length (configStrategies config))
+    (configBaselineCount config)
+    (configRepetitionsPerPair config)
+    (configIncludeSelfPlay config)
+
 -- | Write the fixed match list before anything is compiled, so it is on
 -- record even when a later phase fails.
-writeMatchList :: FilePath -> [StrategyEntry] -> [PlannedMatch] -> IO ()
-writeMatchList outputDirectory strategies plannedMatches =
+writeMatchList :: FilePath -> [String] -> [PlannedMatch] -> IO ()
+writeMatchList outputDirectory entrantIds plannedMatches =
   withFile (outputDirectory </> "match-list.jsonl") WriteMode $ \handle ->
     forM_ plannedMatches $ \planned ->
-      LBS8.hPutStrLn handle (encode (plannedMatchValue strategies planned))
+      LBS8.hPutStrLn handle (encode (plannedMatchValue entrantIds planned))
 
 -- | Every strategy must compile before any match runs, because the match list
 -- was fixed from the complete configuration. A broken environment outranks a
@@ -329,20 +340,23 @@ compileStrategy toolchain buildDirectory strategyCount (index, entry) = do
 --
 -- 1. register each strategy's unit in a scratch package database;
 -- 2. generate a Main that imports each unit's @Submission@ module by package
---    name and passes the bots to 'TournamentChild.runTournamentChild';
+--    name and passes the bots to 'TournamentChild.runTournamentChild',
+--    followed by the development baselines when @includeBaselines@ is set;
 -- 3. compile that Main with the private runner package exposed, then link it
 --    with every strategy's object file.
 --
 -- GHC sees only the strategies' interface and object files at this point, so
 -- it cannot recompile submitted source with the runner's package access. The
--- link step caps the heap of every run at @memoryLimitMegabytes@.
+-- baselines come from the runner package itself. The link step caps the heap
+-- of every run, baselines' included, at @memoryLimitMegabytes@.
 buildTournamentRunner
   :: Toolchain
   -> FilePath
   -> Int
+  -> Bool
   -> Int
   -> IO (Either InfrastructureFailure FilePath)
-buildTournamentRunner toolchain buildDirectory strategyCount memoryLimitMegabytes = do
+buildTournamentRunner toolchain buildDirectory strategyCount includeBaselines memoryLimitMegabytes = do
   packageToolResult <- findPackageTool toolchain
   case packageToolResult of
     Left diagnostics -> pure (Left diagnostics)
@@ -372,7 +386,9 @@ buildTournamentRunner toolchain buildDirectory strategyCount memoryLimitMegabyte
               packageTool
               (packageToolDatabases ++ ["register", registrationPath])
       createDirectory runnerDirectory
-      writeFile (runnerDirectory </> "Main.hs") (tournamentRunnerSource strategyCount)
+      writeFile
+        (runnerDirectory </> "Main.hs")
+        (tournamentRunnerSource strategyCount includeBaselines)
       built <-
         runSteps
           ( [ runBuildStep
@@ -549,30 +565,48 @@ submissionRegistration toolchain index =
     unitId = submissionUnitId index
 
 -- | The generated runner's Main. It names strategies only by position, never
--- by configured ID or path.
-tournamentRunnerSource :: Int -> String
-tournamentRunnerSource strategyCount =
+-- by configured ID or path. When included, the baselines follow the
+-- strategies in the order of 'Baselines.baselines', the list that
+-- 'TournamentConfig.baselineEntrantIds' also follows, so the runner's
+-- positions agree with the match list.
+tournamentRunnerSource :: Int -> Bool -> String
+tournamentRunnerSource strategyCount includeBaselines =
   unlines $
     [ "{-# LANGUAGE PackageImports #-}"
     , "-- Generated by osgt tournament. Every strategy declares module Submission,"
     , "-- so each import names the strategy's own package unit."
     , "module Main (main) where"
     , ""
-    , "import TournamentChild (runTournamentChild)"
     ]
+      ++ ["import Baselines (baselineBot, baselines)" | includeBaselines]
+      ++ [ "import Strategy (Bot)"
+         , "import TournamentChild (runTournamentChild)"
+         ]
       ++ [ "import qualified \""
             ++ submissionUnitId index
             ++ "\" Submission as Submission"
             ++ show index
          | index <- indices
          ]
-      ++ ["", "main :: IO ()", "main =", "  runTournamentChild"]
+      ++ [ ""
+         , "main :: IO ()"
+         , "main = runTournamentChild (submissions ++ baselineBots)"
+         , ""
+         , "submissions :: [Bot]"
+         , "submissions ="
+         ]
       ++ map participantLine indices
-      ++ ["    ]"]
+      ++ [ "  ]"
+         , ""
+         , "baselineBots :: [Bot]"
+         , if includeBaselines
+            then "baselineBots = map baselineBot baselines"
+            else "baselineBots = []"
+         ]
   where
     indices = [0 .. strategyCount - 1]
     participantLine index =
-      (if index == 0 then "    [ " else "    , ")
+      (if index == 0 then "  [ " else "  , ")
         ++ "Submission"
         ++ show index
         ++ ".submission"
@@ -615,12 +649,12 @@ playMatches config seeds outputDirectory executable plannedMatches =
             Left diagnostics ->
               pure (reverse completed, Just (plannedMatchId planned, diagnostics))
             Right record -> do
-              LBS8.hPutStrLn logHandle (encode (matchRecordValue strategies record))
+              LBS8.hPutStrLn logHandle (encode (matchRecordValue entrantIds record))
               hFlush logHandle
               play (record : completed) rest
     play [] (zip [1 ..] plannedMatches)
   where
-    strategies = configStrategies config
+    entrantIds = configEntrantIds config
     matchCount = length plannedMatches
 
 -- | Play one match: derive both runs' stop and bot seeds here, in the parent,
@@ -817,18 +851,14 @@ instance ToJSON TournamentReport where
     where
       configuredFields config =
         [ "settings" .= settingsValue config
-        , "planned_matches"
-            .= length
-              ( planRoundRobin
-                  (length (configStrategies config))
-                  (configRepetitionsPerPair config)
-                  (configIncludeSelfPlay config)
-              )
+        , "planned_matches" .= length (configuredMatchList config)
+        , "baselines"
+            .= (if configIncludeBaselines config then baselineEntrantIds else [])
         ]
       resultsField =
         case (reportConfig, reportMatches) of
           (Just config, Just records) ->
-            ["results" .= resultsValue (configStrategies config) records]
+            ["results" .= resultsValue (configEntrantIds config) records]
           _ -> []
 
 settingsValue :: TournamentConfig -> Value
@@ -838,6 +868,7 @@ settingsValue config =
     , "simulation_depth_stop_probability" .= rationalText (configStopProbability config)
     , "simulate_call_limit" .= configSimulateCallLimit config
     , "include_self_play" .= configIncludeSelfPlay config
+    , "include_baselines" .= configIncludeBaselines config
     , "run_timeout_seconds" .= configRunTimeoutSeconds config
     , "run_memory_limit_megabytes" .= configRunMemoryLimitMegabytes config
     , "failed_run_scored_as" .= ("defect" :: String)
@@ -853,20 +884,21 @@ compilationValue StrategyCompilation {compilationEntry, compilationSourceHash, c
     , "compile_diagnostics" .= validationDiagnostics compilationResult
     ]
 
--- | One result per strategy, in configuration order.
-resultsValue :: [StrategyEntry] -> [MatchRecord] -> Value
-resultsValue strategies records =
+-- | One result per entrant, in position order: the strategies in
+-- configuration order, then any baselines.
+resultsValue :: [String] -> [MatchRecord] -> Value
+resultsValue entrantIds records =
   toJSON
     ( zipWith
         strategyResultValue
-        strategies
-        (summarizeStrategies (length strategies) (map recordMatch records))
+        entrantIds
+        (summarizeStrategies (length entrantIds) (map recordMatch records))
     )
 
-strategyResultValue :: StrategyEntry -> StrategySummary -> Value
-strategyResultValue entry summary =
+strategyResultValue :: String -> StrategySummary -> Value
+strategyResultValue entrantId summary =
   object
-    [ "id" .= strategyId entry
+    [ "id" .= entrantId
     , "matches" .= summaryMatches summary
     , "runs" .= summaryRuns summary
     , "total_payoff" .= (fromRational (summaryTotalPayoff summary) :: Double)
@@ -899,25 +931,25 @@ failureValue FailureContext {failurePhase, failureMatchId} =
         ++ maybe [] (\(MatchId identifier) -> ["match_id" .= identifier]) failureMatchId
     )
 
-plannedMatchValue :: [StrategyEntry] -> PlannedMatch -> Value
-plannedMatchValue strategies planned =
+plannedMatchValue :: [String] -> PlannedMatch -> Value
+plannedMatchValue entrantIds planned =
   object
     [ "match_id" .= matchIdentifier (plannedMatchId planned)
     , "repetition" .= plannedRepetition planned
-    , "strategy_a_id" .= strategyIdAt strategies (plannedStrategyA planned)
-    , "strategy_b_id" .= strategyIdAt strategies (plannedStrategyB planned)
+    , "strategy_a_id" .= entrantIdAt entrantIds (plannedStrategyA planned)
+    , "strategy_b_id" .= entrantIdAt entrantIds (plannedStrategyB planned)
     ]
 
 -- | One line of @matches.jsonl@. @action_x@ is what the run returned, or null
 -- when it failed; @scored_action_x@ is the action used for payoffs, so the
 -- failure-as-defection rule stays visible in every row.
-matchRecordValue :: [StrategyEntry] -> MatchRecord -> Value
-matchRecordValue strategies MatchRecord {recordMatch, recordSimulateCallsA, recordSimulateCallsB, recordRuntimeMillisecondsA, recordRuntimeMillisecondsB} =
+matchRecordValue :: [String] -> MatchRecord -> Value
+matchRecordValue entrantIds MatchRecord {recordMatch, recordSimulateCallsA, recordSimulateCallsB, recordRuntimeMillisecondsA, recordRuntimeMillisecondsB} =
   object
     ( [ "match_id" .= matchIdentifier (plannedMatchId planned)
       , "repetition" .= plannedRepetition planned
-      , "strategy_a_id" .= strategyIdAt strategies (plannedStrategyA planned)
-      , "strategy_b_id" .= strategyIdAt strategies (plannedStrategyB planned)
+      , "strategy_a_id" .= entrantIdAt entrantIds (plannedStrategyA planned)
+      , "strategy_b_id" .= entrantIdAt entrantIds (plannedStrategyB planned)
       ]
         ++ runFields "a" (completedOutcomeA recordMatch) payoffA recordSimulateCallsA recordRuntimeMillisecondsA
         ++ runFields "b" (completedOutcomeB recordMatch) payoffB recordSimulateCallsB recordRuntimeMillisecondsB
@@ -957,8 +989,8 @@ runStatusText (RunFailed RunExceededMemory) = "memory_limit"
 runStatusText (RunFailed RunTimedOut) = "timeout"
 runStatusText (RunFailed (RunCrashed _ _)) = "crashed"
 
-strategyIdAt :: [StrategyEntry] -> Int -> String
-strategyIdAt strategies index = strategyId (strategies !! index)
+entrantIdAt :: [String] -> Int -> String
+entrantIdAt entrantIds index = entrantIds !! index
 
 matchIdentifier :: MatchId -> Integer
 matchIdentifier (MatchId identifier) = toInteger identifier
