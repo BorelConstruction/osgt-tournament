@@ -7,13 +7,24 @@
 -- them), and plays the fixed round-robin match list one match at a time. Each
 -- final bot run happens in its own child process with its own time limit, so
 -- a crash or timeout belongs to one run, and the other run of the match still
--- produces its action.
+-- produces its action. The @match@ command ("SubmissionMatch") plays its two
+-- strategies with the same compilation, runner, and match functions.
 module SubmissionTournament
   ( TournamentReport
   , encodeTournamentReport
   , tournamentErrorReport
   , tournamentExitCode
   , runTournament
+    -- * Shared with the match command
+  , InfrastructureFailure
+  , MatchRecord (..)
+  , StrategyCompilation (..)
+  , TournamentStatus (..)
+  , buildTournamentRunner
+  , compilationFailureStatus
+  , compileStrategy
+  , playMatch
+  , runStatusText
   ) where
 
 import Control.Exception (IOException, SomeException, displayException, try)
@@ -206,7 +217,16 @@ runConfiguredTournament config seeds outputDirectory = do
   withSystemTempDirectory "osgt-tournament-" $ \buildDirectory -> do
     compilations <-
       mapM
-        (compileStrategy toolchain buildDirectory strategyCount)
+        ( \(index, entry) -> do
+            hPutStrLn stderr $
+              "Compiling strategy "
+                ++ show (index + 1)
+                ++ " of "
+                ++ show strategyCount
+                ++ ": "
+                ++ strategyId entry
+            compileStrategy toolchain buildDirectory index entry
+        )
         (zip [0 ..] strategies)
     let compiledReport = (configuredReport config) {reportCompilations = compilations}
     case compilationFailureStatus compilations of
@@ -286,20 +306,15 @@ compilationFailureStatus compilations
 -- restrictions as @validate@. On success only @Submission.hi@ and
 -- @Submission.o@ remain: the source and the type-check wrapper are removed
 -- before the runner is compiled with access to the private runner package.
+-- The function prints nothing; the tournament announces each strategy itself,
+-- and the match command stays silent, like @baselines@.
 compileStrategy
   :: Toolchain
   -> FilePath
   -> Int
-  -> (Int, StrategyEntry)
+  -> StrategyEntry
   -> IO StrategyCompilation
-compileStrategy toolchain buildDirectory strategyCount (index, entry) = do
-  hPutStrLn stderr $
-    "Compiling strategy "
-      ++ show (index + 1)
-      ++ " of "
-      ++ show strategyCount
-      ++ ": "
-      ++ strategyId entry
+compileStrategy toolchain buildDirectory index entry = do
   sourceResult <- checkSubmissionSource (strategySourcePath entry)
   case sourceResult of
     Left validation ->

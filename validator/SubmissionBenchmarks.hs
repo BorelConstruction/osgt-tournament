@@ -6,6 +6,8 @@ module SubmissionBenchmarks
   , benchmarkExitCode
   , encodeBaselineReport
   , infrastructureErrorReport
+  , matchMemoryLimitMegabytes
+  , matchTimeoutSeconds
   , runBaselines
   ) where
 
@@ -166,7 +168,8 @@ compileTimeoutSeconds = 30
 -- minutes, so even a submission that times out in every match gets its report
 -- within a five-minute command limit such as the generation loop's. The runs
 -- of real strategies take tens of milliseconds. Model-facing output does not
--- state this limit.
+-- state this limit. The match command gives each final bot run this limit,
+-- because there each run has its own process.
 matchTimeoutSeconds :: Int
 matchTimeoutSeconds = 3
 
@@ -174,7 +177,8 @@ matchTimeoutSeconds = 3
 -- not hoard memory needs a small fraction of it. A run that keeps an endless
 -- structure alive reaches it in about a second and a half, half the match time
 -- limit, so it fails as @memory_limit@ rather than @timeout@. Like the time
--- limit, model-facing output does not state it.
+-- limit, model-facing output does not state it. The match command caps each
+-- of its run processes at the same size.
 matchMemoryLimitMegabytes :: Int
 matchMemoryLimitMegabytes = 256
 

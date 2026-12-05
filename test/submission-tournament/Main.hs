@@ -11,7 +11,7 @@ import Control.Exception
   )
 import Control.Monad (forM_, unless, when)
 import Data.Aeson
-  ( Value (Array, Object, String)
+  ( Value (Array, Null, Object, String)
   , eitherDecodeStrict'
   , encode
   , object
@@ -26,10 +26,16 @@ import Data.Aeson.Types (Parser, parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as LBS
+import Data.Char (toLower)
 import Data.Foldable (toList)
-import Data.List (tails)
+import Data.List (isInfixOf, tails)
 import qualified Data.Map.Strict as Map
 import Data.Ratio ((%))
+import DevelopmentSuite
+  ( developmentSeeds
+  , developmentSimulateCallLimit
+  , developmentSimulationDepthStopProbability
+  )
 import Match
   ( BotPosition (BotA, BotB)
   , FinalRunSetup (..)
@@ -126,6 +132,16 @@ runAllTests = do
     testCompileFailure context
   runNamed "rejects invalid inputs before compiling" $
     testInvalidInputs context
+  runNamed "match: plays ten development matches and repeats them exactly" $
+    testHeadToHead context
+  runNamed "match: scores failed runs as defection without the opponent's text" $
+    testHeadToHeadFailures context
+  runNamed "match: keeps the submission's own exception text" $
+    testHeadToHeadSubmissionError context
+  runNamed "match: plays nothing when a strategy does not compile" $
+    testHeadToHeadCompileFailure context
+  runNamed "match: rejects invalid arguments" $
+    testHeadToHeadArguments context
 
 roundRobinStrategies :: [(Text, FilePath)]
 roundRobinStrategies =
@@ -607,6 +623,234 @@ testInvalidInputs context =
                   .= [object ["id" .= ("only" :: Text), "path" .= ("unused.hs" :: Text)]]
                ]
         )
+
+-- | The fair fixture, as the submission, copies the defect fixture's D unless
+-- its one simulate call stops, and then cooperates; the defect fixture never
+-- simulates. The expected stops follow from the development seeds, the
+-- development stop probability, and the documented match IDs 1001 to 1010,
+-- so the test also confirms which seeds and IDs the command uses. A second
+-- call repeats the report exactly.
+testHeadToHead :: TestContext -> IO ()
+testHeadToHead context = do
+  fair <- fixturePath "fair.hs"
+  defect <- fixturePath "defect.hs"
+  result <- runOsgt context ["match", fair, defect, "--include-matches"]
+  assertEqual "match exit code" ExitSuccess (commandExitCode result)
+  assertEqual "nothing on stderr" "" (commandStandardError result)
+  assertNoDevelopmentValues "match report" (commandStandardOutput result)
+  report <- requireObject "report" (commandReport result)
+  assertField "status" "status" (String "ok") report
+  assertField "settings" "settings" (object ["matches" .= (10 :: Int)]) report
+  assertField "diagnostics" "diagnostics" (toJSON ([] :: [Text])) report
+  assertTrue "no failure field" (Map.notMember "failure" report)
+  assertTrue "no failed run, so no failures field" (Map.notMember "failures" report)
+
+  let identifiers = [1001 .. 1010] :: [Int]
+      stops = [developmentFirstCallStops identifier BotA | identifier <- identifiers]
+      stopCount = length (filter id stops)
+  assertTrue "some fair run cooperates because its call stopped" (stopCount > 0)
+  assertTrue "some fair run copies the defection" (stopCount < 10)
+  records <- requireArrayField "matches" report >>= mapM (requireObject "match record")
+  assertEqual "one record per match" 10 (length records)
+  forM_ (zip3 identifiers stops records) $ \(identifier, stopped, record) -> do
+    let label text = "match " ++ show identifier ++ " " ++ text
+        fairAction = if stopped then "cooperate" else "defect"
+    assertField (label "ID") "match_id" (toNumber (fromIntegral identifier)) record
+    assertField (label "repetition") "repetition" (toNumber (fromIntegral (identifier - 1000))) record
+    assertField (label "submission status") "submission_status" (String "ok") record
+    assertField (label "submission action") "submission_action" (String fairAction) record
+    assertField (label "submission scored action") "submission_scored_action" (String fairAction) record
+    assertField (label "submission simulate calls") "submission_simulate_calls" (toNumber 1) record
+    assertField (label "opponent action") "opponent_action" (String "defect") record
+    assertField (label "opponent simulate calls") "opponent_simulate_calls" (toNumber 0) record
+    assertField (label "submission payoff") "submission_payoff" (toNumber (if stopped then 0 else 1)) record
+    assertField (label "opponent payoff") "opponent_payoff" (toNumber (if stopped then 3 else 1)) record
+
+  aggregate <- requireField "result" report >>= requireObject "result"
+  assertField "matches played" "matches" (toNumber 10) aggregate
+  assertField "joint actions" "joint_actions" (jointActions 0 stopCount 0 (10 - stopCount)) aggregate
+  submission <- requireField "submission" aggregate >>= requireObject "submission"
+  assertField "submission payoff" "payoff" (payoffOverTen (10 - stopCount)) submission
+  assertField
+    "submission runs"
+    "runs_by_outcome"
+    (runsByOutcome [("cooperate", stopCount), ("defect", 10 - stopCount)])
+    submission
+  opponent <- requireField "opponent" aggregate >>= requireObject "opponent"
+  assertField "opponent payoff" "payoff" (payoffOverTen (10 + 2 * stopCount)) opponent
+  assertField "opponent runs" "runs_by_outcome" (runsByOutcome [("defect", 10)]) opponent
+
+  repeated <- runOsgt context ["match", fair, defect, "--include-matches"]
+  assertEqual
+    "a second call repeats the report"
+    (commandStandardOutput result)
+    (commandStandardOutput repeated)
+
+-- | The simulation-limit fixture, as the submission, calls simulate forever,
+-- and the raise-error fixture, as the opponent, raises an exception whenever
+-- it runs. Every run fails and counts as D. The report says whose runs failed
+-- and how, but states neither the call limit (a run over it reports the limit
+-- plus one) nor the opponent's exception text.
+testHeadToHeadFailures :: TestContext -> IO ()
+testHeadToHeadFailures context = do
+  loop <- fixturePath "simulation-limit.hs"
+  raiseError <- fixturePath "raise-error.hs"
+  result <- runOsgt context ["match", loop, raiseError, "--include-matches"]
+  assertEqual "failed runs are results, not a failed command" ExitSuccess (commandExitCode result)
+  assertNoDevelopmentValues "report with failed runs" (commandStandardOutput result)
+  assertTrue
+    "the opponent's exception text stays out of the report"
+    (not ("deliberate failure" `isInfixOf` commandStandardOutput result))
+  report <- requireObject "report" (commandReport result)
+  assertField "status" "status" (String "ok") report
+  let everyMatch =
+        toJSON
+          [ object ["repetition" .= repetition, "match_id" .= (1000 + repetition)]
+          | repetition <- [1 .. 10 :: Int]
+          ]
+  assertField
+    "failure groups"
+    "failures"
+    ( toJSON
+        [ object
+            [ "run" .= ("submission" :: Text)
+            , "status" .= ("simulation_limit" :: Text)
+            , "diagnostics"
+                .= ["the submission's run started more simulate calls than the limit allows" :: Text]
+            , "matches" .= everyMatch
+            ]
+        , object
+            [ "run" .= ("opponent" :: Text)
+            , "status" .= ("error" :: Text)
+            , "diagnostics" .= ["the opponent's run raised an exception" :: Text]
+            , "matches" .= everyMatch
+            ]
+        ]
+    )
+    report
+  aggregate <- requireField "result" report >>= requireObject "result"
+  assertField "joint actions" "joint_actions" (jointActions 0 0 0 10) aggregate
+  submission <- requireField "submission" aggregate >>= requireObject "submission"
+  assertField "submission payoff" "payoff" (payoffOverTen 10) submission
+  assertField "submission runs" "runs_by_outcome" (runsByOutcome [("simulation_limit", 10)]) submission
+  opponent <- requireField "opponent" aggregate >>= requireObject "opponent"
+  assertField "opponent payoff" "payoff" (payoffOverTen 10) opponent
+  assertField "opponent runs" "runs_by_outcome" (runsByOutcome [("error", 10)]) opponent
+  records <- requireArrayField "matches" report >>= mapM (requireObject "match record")
+  assertEqual "one record per match" 10 (length records)
+  forM_ records $ \record -> do
+    assertField "submission status" "submission_status" (String "simulation_limit") record
+    assertField "a failed run returned no action" "submission_action" Null record
+    assertField "a failed run scores as defection" "submission_scored_action" (String "defect") record
+    assertField "no call count for a run over the limit" "submission_simulate_calls" Null record
+    assertField "opponent status" "opponent_status" (String "error") record
+    assertField "no call count for a run that raised" "opponent_simulate_calls" Null record
+
+-- | The submission's own runs keep their exception text, which the model
+-- needs to fix its strategy. Its failed runs count as D against the
+-- cooperating opponent.
+testHeadToHeadSubmissionError :: TestContext -> IO ()
+testHeadToHeadSubmissionError context = do
+  raiseError <- fixturePath "raise-error.hs"
+  cooperate <- fixturePath "cooperate.hs"
+  result <- runOsgt context ["match", raiseError, cooperate]
+  assertEqual "exit code" ExitSuccess (commandExitCode result)
+  report <- requireObject "report" (commandReport result)
+  assertTrue "matches are listed only on request" (Map.notMember "matches" report)
+  groups <- requireArrayField "failures" report >>= mapM (requireObject "failure group")
+  case groups of
+    [group] -> do
+      assertField "failed run" "run" (String "submission") group
+      assertField "failure status" "status" (String "error") group
+      diagnostics <- requireArrayField "diagnostics" group
+      case diagnostics of
+        [String message] ->
+          assertTrue
+            "the diagnostic carries the submission's exception text"
+            ( "the submission's run raised an exception: " `Text.isPrefixOf` message
+                && "deliberate failure second line" `Text.isInfixOf` message
+            )
+        _ -> failTest "expected one diagnostic"
+      failedMatches <- requireArrayField "matches" group
+      assertEqual "every match failed the same way" 10 (length failedMatches)
+    _ -> failTest ("expected one failure group, got " ++ show (length groups))
+  aggregate <- requireField "result" report >>= requireObject "result"
+  assertField "joint actions" "joint_actions" (jointActions 0 0 10 0) aggregate
+  submission <- requireField "submission" aggregate >>= requireObject "submission"
+  assertField "submission payoff" "payoff" (payoffOverTen 30) submission
+
+-- | No match is played unless both strategies compile, and the report says
+-- which one did not.
+testHeadToHeadCompileFailure :: TestContext -> IO ()
+testHeadToHeadCompileFailure context = do
+  cooperate <- fixturePath "cooperate.hs"
+  wrongType <- fixturePath "reject-wrong-type.hs"
+  result <- runOsgt context ["match", cooperate, wrongType]
+  assertEqual "compile failure exit code" (ExitFailure 1) (commandExitCode result)
+  report <- requireObject "report" (commandReport result)
+  assertField "status" "status" (String "compile_error") report
+  assertField
+    "failure"
+    "failure"
+    (object ["phase" .= ("compile" :: Text), "strategies" .= ["opponent" :: Text]])
+    report
+  assertTrue "no result without matches" (Map.notMember "result" report)
+  diagnostics <- requireArrayField "diagnostics" report
+  assertTrue
+    "the diagnostics name the strategy that did not compile"
+    (String "the opponent did not compile" `elem` diagnostics)
+
+testHeadToHeadArguments :: TestContext -> IO ()
+testHeadToHeadArguments context = do
+  cooperate <- fixturePath "cooperate.hs"
+  expectFailure "a single path" "arguments" =<< runOsgt context ["match", cooperate]
+  expectFailure "an unknown option" "arguments"
+    =<< runOsgt context ["match", cooperate, cooperate, "--repetitions"]
+
+-- | Joint-action counts, with the submission's action first.
+jointActions :: Int -> Int -> Int -> Int -> Value
+jointActions cc cd dc dd = object ["CC" .= cc, "CD" .= cd, "DC" .= dc, "DD" .= dd]
+
+-- | A payoff total over ten matches, with its mean.
+payoffOverTen :: Int -> Value
+payoffOverTen total =
+  object ["total" .= total, "mean" .= (fromIntegral total / 10 :: Double)]
+
+-- | Runs by outcome: every count is zero except the given ones.
+runsByOutcome :: [(Text, Int)] -> Value
+runsByOutcome counts =
+  object
+    [ Key.fromText outcome .= Map.findWithDefault 0 outcome (Map.fromList counts)
+    | outcome <-
+        ["cooperate", "defect", "error", "simulation_limit", "memory_limit", "timeout", "crashed"]
+    ]
+
+-- | Model-facing output must not state the development stop probability,
+-- simulate-call limit, memory cap, or time limit. Use it only on output that
+-- holds no file path or exception text, where these digits could occur by
+-- chance.
+assertNoDevelopmentValues :: String -> String -> IO ()
+assertNoDevelopmentValues label text =
+  forM_ ["1/5", "100000", "100001", "256", "second"] $ \fragment ->
+    when (fragment `isInfixOf` map toLower text) $
+      failTest (label ++ " states " ++ show fragment)
+
+-- | Whether the first simulate call of the run in the given position of the
+-- given match stops under the development seeds and stop probability, which
+-- the match command uses.
+developmentFirstCallStops :: Int -> BotPosition -> Bool
+developmentFirstCallStops identifier position =
+  fst (drawStop (setupStopProbability setup) (seedStopGenerator (setupStopSeed setup)))
+  where
+    setup =
+      finalRunSetup
+        developmentSeeds
+        MatchConfig
+          { matchId = MatchId (fromIntegral identifier)
+          , matchSimulationDepthStopProbability = developmentSimulationDepthStopProbability
+          , matchSimulateCallLimit = developmentSimulateCallLimit
+          }
+        position
 
 expectFailure :: String -> Text -> CommandResult -> IO ()
 expectFailure label phase result = do

@@ -1630,3 +1630,83 @@ compile one binding per documented signature against `GameAPI`. They require
 `prompt/Baselines.hs` to equal `core/Baselines.hs` with comment lines removed
 and runs of empty lines squeezed. They fail if either file states the
 development stop probability, call limit, memory cap, or time limit.
+
+## 33. Head-to-Head Command
+
+Adopted 2026-12-04 at the researcher's request. The generation repository
+plans a loop in which a model writes a strategy meant to exploit a strong
+strategy from an earlier tournament, and the model needs to test against that
+one opponent. The adopted command is:
+
+```text
+cabal run osgt -- match SUBMISSION OPPONENT [--include-matches]
+```
+
+`tournament` can already play two strategies against each other, but it needs
+a configuration file, a seeds file, and a new output directory, and its
+summary states the stop probability and the limits, so it cannot be given to
+a model. `match` takes the two files and prints one JSON object, like
+`baselines`.
+
+**Roles.** The first file is the submission, the strategy being developed,
+and plays A. The second is the opponent and plays B. Bots cannot observe their
+position (Section 9), so the order matters only for the report.
+
+**Settings.** The development values, chosen by the researcher on 2026-12-04:
+the stop probability 1/5 and the simulate-call limit of Section 8.6, the 256 MB
+heap cap of Section 8.7, and the 3-second wall-clock limit of Section 15. Each
+final bot run has its own process here, so the 3 seconds apply to each run,
+where `baselines` applies them to a whole match. The report states none of
+these values (Section 15), and no option changes them or the number of
+matches, which is ten, as for each baseline.
+
+**Seeds and match IDs.** The public development seeds of Section 9, with match
+IDs 1001 to 1010. The baseline suite numbers its matches from 1, ten per
+baseline, so the two commands never share a match ID and never replay each
+other's random values. An unchanged pair gets the same results on every call.
+That makes feedback stable, but ten fixed draws can be fitted. For example, a
+strategy could defect only when its own first `uniform` draw equals one of the
+values its real runs draw, which repeated calls can reveal. When the opponent
+simulates it, that draw comes from the opponent's random stream, so the
+opponent sees cooperation; the strategy then wins all ten matches but plays as
+a plain mirror on fresh seeds. Keeping the best of many variants on the same
+ten draws has a weaker version of this effect without any intent. The command
+is therefore for development only. A finding that one strategy exploits
+another should come from `tournament` with the two strategies, fresh secret
+seeds, the tournament's settings, and many repetitions.
+
+**Execution.** The command uses the tournament's own functions (Section 31).
+Both strategies are compiled as separate package units under Section 29's
+restrictions and linked into one runner, and the two runs of each match happen
+in separate child processes. Matches run one at a time. A malformed runner
+response stops play with status `error`.
+
+**Failures.** A failed run is scored as `D`, as in the tournament. In
+`baselines`, by contrast, a failed match fails the suite. The rule there exists
+for the tournament entry requirement (Section 15), which does not apply here,
+while this command estimates play against one opponent. Failures stay visible:
+each strategy's runs are counted by outcome, and `failures` groups the failed
+runs by strategy, status, and diagnostics. The status is `ok` once all ten
+matches are played. A strategy that does not compile gives `compile_error`
+(exit 1), and any other failure gives `error` (exit 2).
+
+**What the report shows about the opponent.** Whether the model may read the
+opponent's code is a decision for the generation loop's prompt (the
+researcher, 2026-12-04), so the command must also work when it may not. The
+opponent's runs therefore report only their status, never exception text or
+crash output, which could quote its code. The submission's runs keep theirs,
+because the model needs them to fix its strategy. Two gaps remain. First, an
+exception raised by the opponent's code inside one of the submission's
+simulations fails the submission's run, and its text then appears there.
+Second, an opponent that does not compile shows its compiler messages, but a
+strategy that has already played in a tournament compiles, so this happens
+only when the wrong file is given. With `--include-matches`, simulate-call counts
+appear only for completed runs, because a run over the limit would report the
+limit plus one. No runtimes appear, because a timed-out run's runtime would
+show the time limit.
+
+The tests play the fair fixture against the defect fixture and check every
+action against stop decisions computed from the development seeds and
+IDs 1001 to 1010. They also check that a second call repeats the report
+exactly, that failed runs score as `D`, and that the opponent's exception
+text and the development values stay out of the output.

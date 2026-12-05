@@ -7,8 +7,9 @@ but it may not inspect the opponent's source code.
 
 The runner currently supports strategy execution, bounded random integers,
 simulation that stops at random call by call, scoring, repeatable matches, submission
-validation, evaluation against a fixed development-baseline suite, and a
-round-robin tournament among submitted strategies.
+validation, evaluation against a fixed development-baseline suite, development
+matches between two submitted strategies, and a round-robin tournament among
+submitted strategies.
 
 ## Build and run
 
@@ -262,6 +263,113 @@ Its process groups, wall-clock limits, and heap caps provide cleanup and bound
 the memory of each bot run, but not filesystem, network, or CPU isolation, and
 the compiler itself has no memory cap. Put the whole command in an external
 sandbox when compiling or running an untrusted submission.
+
+## Play two strategies head to head
+
+Play ten matches between two submissions with:
+
+```text
+cabal run osgt -- match path/to/submission.hs path/to/opponent.hs
+cabal run osgt -- match path/to/submission.hs path/to/opponent.hs --include-matches
+```
+
+The command is for developing the first strategy, the *submission*, against
+one chosen *opponent*, for example a strong strategy from an earlier
+tournament. Like `baselines`, it always writes exactly one JSON object to
+standard output and has no option for the number of matches, the seeds, the
+stop probability, or any limit. The submission always plays A and the
+opponent B; bots cannot tell their position.
+
+Both strategies are compiled under the same restrictions as `validate`,
+linked into one runner, and played as in the tournament: each match's two
+final bot runs happen in separate child processes. The settings are those of
+the development suite: the stop probability, simulate-call limit, and heap
+cap that `baselines` uses, and a wall-clock limit of 3 seconds for each final
+bot run (in `baselines`, the 3 seconds cover a whole match). The report states
+none of these values.
+
+The matches use the development seeds with match IDs 1001 to 1010. The
+baseline suite numbers its matches from 1, so the two commands never replay
+each other's random values. An unchanged pair of files gets the same results
+on every call, except for runs that finish close to the time limit. Ten fixed
+draws are a small sample, and a strategy can be fitted to them, deliberately
+or by keeping the best of many variants. Use the results for development only,
+and measure a final strategy with `tournament`, using fresh secret seeds and
+many repetitions.
+
+A run that fails is scored as if the bot had played `D`, as in the
+tournament, and the report keeps the failure visible. A successful response
+looks like this:
+
+```json
+{
+  "status": "ok",
+  "settings": {"matches": 10},
+  "result": {
+    "matches": 10,
+    "joint_actions": {"CC": 7, "CD": 0, "DC": 3, "DD": 0},
+    "submission": {
+      "payoff": {"total": 23, "mean": 2.3},
+      "runs_by_outcome": {"cooperate": 7, "defect": 3, "error": 0, "simulation_limit": 0, "memory_limit": 0, "timeout": 0, "crashed": 0}
+    },
+    "opponent": {
+      "payoff": {"total": 14, "mean": 1.4},
+      "runs_by_outcome": {"cooperate": 10, "defect": 0, "error": 0, "simulation_limit": 0, "memory_limit": 0, "timeout": 0, "crashed": 0}
+    }
+  },
+  "diagnostics": []
+}
+```
+
+Joint-action keys put the submission first. They and the payoffs use the
+scored actions, so a failed run counts as `D`. `runs_by_outcome` counts each
+strategy's runs by the action returned or, for a failed run, by its status,
+using the tournament's status names. `diagnostics` holds the submission's
+compiler warnings.
+
+When a run fails, `failures` lists the failed runs. Runs of the same strategy
+(`run`) that failed with the same `status` and `diagnostics` share one entry:
+
+```json
+"failures": [
+  {
+    "run": "opponent",
+    "status": "simulation_limit",
+    "diagnostics": ["the opponent's run started more simulate calls than the limit allows"],
+    "matches": [{"repetition": 4, "match_id": 1004}]
+  }
+]
+```
+
+For a submission's run that raised an exception or ended abnormally, the
+diagnostic includes the exception text or the start of the error output.
+Exception text usually names the package unit whose code raised it:
+`osgt-submission-s0` is the submission and `osgt-submission-s1` the opponent.
+An opponent's run never shows such text, because it could quote the
+opponent's code, and the model developing the submission may be meant to
+know the opponent only by its play. An exception raised by the opponent's
+code inside one of the submission's simulations fails the submission's run,
+however, and its text then appears there.
+
+With `--include-matches`, the top-level `matches` array has one record per
+match: `repetition`, `match_id`, and for `x` in `submission` and `opponent`,
+`x_status`, `x_action` (null when the run failed), `x_scored_action`,
+`x_payoff`, and `x_simulate_calls`. The call count is null unless the run
+completed, because a run over the limit would report the limit plus one.
+Runtimes are not reported.
+
+If either strategy fails to compile, no match is played. The status is then
+`compile_error`, the exit code is 1, `failure` gives the phase `compile` and
+the strategies that failed, and `diagnostics` adds the opponent's compiler
+messages when the opponent failed. Once all ten matches have been played, the
+status is `ok` and the exit code 0, even when runs failed, because a failed
+run is a result. Any other failure, such as an unreadable file or a broken
+runner, has status `error` and exit code 2. A pair that hangs in every run
+plays for about a minute, plus compilation; a normal call takes a few
+seconds.
+
+The command has the same security limits as `tournament`; run it in an
+external sandbox when either strategy is untrusted.
 
 ## Run a tournament
 

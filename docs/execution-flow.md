@@ -7,11 +7,13 @@ command paths: `validate`, which only checks source and types, and
 `baselines`, which compiles and runs the bot in the fixed `development`
 suite. The third command, `tournament`, applies the same preflight and
 restricted compilation to many strategies; the README and Section 31 of the
-design specification describe it. The separate `osgt-example` executable runs the two
+design specification describe it. The `match` command plays two strategies
+against each other with the tournament's code; the README and Section 33
+describe it. The separate `osgt-example` executable runs the two
 repository examples and does not accept a submission path. These entry points
-are defined in [`osgt-tournament.cabal`](../osgt-tournament.cabal#L70-L99) and
+are defined in [`osgt-tournament.cabal`](../osgt-tournament.cabal#L70-L100) and
 their `main` functions in
-[`validator/Main.hs`](../validator/Main.hs#L43-L148) and
+[`validator/Main.hs`](../validator/Main.hs#L49-L189) and
 [`app/Main.hs`](../app/Main.hs#L15-L29).
 
 Both submitted-file commands first read the single source file and run the same
@@ -33,7 +35,7 @@ The merged preflight node above represents the same function being called from
 the two paths, not state shared between two CLI invocations. Invalid arguments
 and unexpected orchestration exceptions are caught at the CLI boundary and
 rendered as command-appropriate error output
-([`validator/Main.hs`](../validator/Main.hs#L51-L91)).
+([`validator/Main.hs`](../validator/Main.hs#L57-L98)).
 
 ### Shared preflight
 
@@ -109,7 +111,7 @@ The individual tool and compiler invocations are:
    `CheckSubmission.o`. There is no preceding `TypecheckOnly` call. The wrapper
    artifacts only prove the interface and are never linked; `Submission.hi` is
    needed to compile the runner and `Submission.o` is needed by the linker
-   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L198-L272)).
+   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L202-L276)).
 
 5. **Runner object generation.** After confirming the two submission
    artifacts, `compileAndRun` deletes both copied source files and the wrapper's
@@ -119,7 +121,7 @@ The individual tool and compiler invocations are:
    `runner-internal` package. GHC reads `Main.hs`, `Submission.hi`, and package
    interfaces and produces `Main.hi` and `Main.o`. Since `Submission.hs` is
    gone, this broader compiler context cannot recompile the untrusted source
-   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L232-L329)).
+   ([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L236-L333)).
 
 6. **Linking.** A separate GHC invocation reads `Main.o`, `Submission.o`, and
    the installed libraries and writes `osgt-baseline-runner`. A nonzero
@@ -127,7 +129,7 @@ The individual tool and compiler invocations are:
    `runner_compile`; a nonzero linker exit is `link_error` with phase
    `link`. Either invocation can instead produce `timeout`. None of these
    stages executes the bot
-   ([`buildRunner`](../validator/SubmissionBenchmarks.hs#L330-L376)).
+   ([`buildRunner`](../validator/SubmissionBenchmarks.hs#L334-L380)).
 
 7. **Running the executable.** This is not a compiler stage. For each planned
    match, the parent passes a baseline name and match ID to a fresh runner
@@ -143,7 +145,7 @@ All GHC compilation and link calls on the baseline path have a fixed 30-second
 wall timeout; each match process has three seconds. `runCapturedProcess` drains
 bounded stdout/stderr concurrently, starts each command in its own process
 group, and kills that group when the command exits or times out
-([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L161-L171),
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L163-L174),
 [`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L707-L838)).
 The toolchain setup commands also have 30-second timeouts, but a setup timeout
 is an initialization error, not a submission or match `timeout` status. The
@@ -187,7 +189,7 @@ and extra protocol tokens, truncated output, or malformed stdout fails parsing.
 Each case becomes that match's failure, without an invented action or payoff,
 and the parent goes on to the next match
 ([`resultLine` and `limitLine`](../validator/runner/Main.hs#L101-L122),
-[`runDevelopmentMatches`](../validator/SubmissionBenchmarks.hs#L378-L477)).
+[`runDevelopmentMatches`](../validator/SubmissionBenchmarks.hs#L382-L481)).
 
 ## Report construction
 
@@ -205,7 +207,7 @@ action and a simulate-call count); they have gameplay values but no baseline
 name, repetition, or match ID
 ([`Match.hs`](../core/Match.hs#L146-L152)). `DevelopmentMatch` supplies those
 planned identifiers. The parent-side report types are defined together in
-[`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L59-L148):
+[`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L61-L150):
 
 - `ChildMatchResult` is the validated parent-side decoding of the six protocol
   fields.
@@ -248,20 +250,20 @@ passes the records to `summarizeMatches`. That function visits baselines in
 registry order, omits any baseline with no completed match, and uses
 `foldSummary` to construct counts and totals before calculating means. A
 baseline with some failed matches therefore gets a summary of the others
-([`matchesReport` and `groupFailures`](../validator/SubmissionBenchmarks.hs#L562-L607),
-[`summarizeMatches`](../validator/SubmissionBenchmarks.hs#L648-L709)).
+([`matchesReport` and `groupFailures`](../validator/SubmissionBenchmarks.hs#L566-L611),
+[`summarizeMatches`](../validator/SubmissionBenchmarks.hs#L652-L713)).
 
 Nothing in this report pipeline is mutated. Haskell record-update syntax in
 `addRecord`, `groupFailures`, and `withCompileDiagnostics` constructs a new
 record, and the folds likewise build new lists. In particular, "updating a
 report" means returning a new `BaselineReport`, not changing an existing value
-([`withCompileDiagnostics`](../validator/SubmissionBenchmarks.hs#L621-L626)).
+([`withCompileDiagnostics`](../validator/SubmissionBenchmarks.hs#L625-L630)).
 
 The fixed `baseline_set` and `settings` fields are not stored in
 `BaselineReport`. Its `ToJSON` instance adds them from `DevelopmentSuite`
 constants during encoding. The same instances omit `failure` when it is
 `Nothing`, `failures` when no match failed, and `matches` when it is `Nothing`
-([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L711-L815)).
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L715-L819)).
 
 ### Failure reports
 
@@ -275,11 +277,11 @@ constants during encoding. The same instances omit `failure` when it is
 
 `reportFromValidation`, `emptyFailureReport`, and `matchesReport` construct
 these variants
-([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L378-L646)).
+([`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L382-L650)).
 A failed match appears only in its failure group and contributes no action or
 score. `validate` does not construct a `BaselineReport`; it directly renders a
 `ValidationResult { validationStatus, validationDiagnostics }`
-([`validator/Main.hs`](../validator/Main.hs#L180-L203)).
+([`validator/Main.hs`](../validator/Main.hs#L221-L244)).
 
 ## Concrete walkthrough: always cooperate
 

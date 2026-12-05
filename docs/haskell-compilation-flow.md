@@ -37,10 +37,10 @@ inside the temporary tree.
 The relevant lifecycle is implemented by
 [`validateSubmission`](../validator/SubmissionValidation.hs#L150-L173),
 [`classifyCompilation`](../validator/SubmissionValidation.hs#L262-L318), and
-[`compileAndRun`](../validator/SubmissionBenchmarks.hs#L184-L261). The generated
+[`compileAndRun`](../validator/SubmissionBenchmarks.hs#L188-L265). The generated
 wrapper and probe contents are defined in
 [`SubmissionValidation.hs`](../validator/SubmissionValidation.hs#L958-L983),
-while [`buildRunner`](../validator/SubmissionBenchmarks.hs#L274-L376)
+while [`buildRunner`](../validator/SubmissionBenchmarks.hs#L278-L380)
 creates `Main.hi`, `Main.o`, and the child executable.
 
 ## The five objects to keep separate
@@ -363,7 +363,7 @@ deletes both copied source files and both wrapper artifacts. It then copies the
 repository-controlled `validator\runner\Main.hs` into the temporary
 directory. Only at this point is the private runner unit added to GHC's package
 arguments
-([`compileAndRun`](../validator/SubmissionBenchmarks.hs#L198-L255)).
+([`compileAndRun`](../validator/SubmissionBenchmarks.hs#L202-L259)).
 
 `buildRunner` performs two separate GHC invocations:
 
@@ -382,8 +382,8 @@ output:
 The finished child process receives only a typical runtime argument list such
 as `["cooperate", "1"]`: the baseline name and public match ID. It receives no
 unit ID, package database path, GHC argument, or source path
-([`buildRunner`](../validator/SubmissionBenchmarks.hs#L274-L376),
-[`runnerArguments`](../validator/SubmissionBenchmarks.hs#L490-L494)).
+([`buildRunner`](../validator/SubmissionBenchmarks.hs#L278-L380),
+[`runnerArguments`](../validator/SubmissionBenchmarks.hs#L494-L498)).
 
 The `tournament` command (design specification, Section 31) follows the same
 two-stage pattern for many submissions at once. It compiles each one with
@@ -440,9 +440,9 @@ drawn as separate compilation concepts.
 
 | Function | Typical input -> output | Compilation meaning / next consumer |
 | --- | --- | --- |
-| [`runBaselines`](../validator/SubmissionBenchmarks.hs#L181-L196) | Submission path -> `BaselineReport` | Shares preflight, then owns the lifetime of one `osgt-baselines-*` directory. |
-| [`compileAndRun`](../validator/SubmissionBenchmarks.hs#L198-L261) | `PreparedSubmission` + workspace -> report | Orchestrates object generation, source removal, repository-controlled source copy, runner build, and match handoff. |
-| [`requireObjectFile`](../validator/SubmissionBenchmarks.hs#L266-L272) | Expected `Submission.hi`/`.o` path -> `()` or exception | Refuses to cross the trust boundary unless GHC actually produced both required artifacts. |
+| [`runBaselines`](../validator/SubmissionBenchmarks.hs#L185-L200) | Submission path -> `BaselineReport` | Shares preflight, then owns the lifetime of one `osgt-baselines-*` directory. |
+| [`compileAndRun`](../validator/SubmissionBenchmarks.hs#L202-L265) | `PreparedSubmission` + workspace -> report | Orchestrates object generation, source removal, repository-controlled source copy, runner build, and match handoff. |
+| [`requireObjectFile`](../validator/SubmissionBenchmarks.hs#L270-L276) | Expected `Submission.hi`/`.o` path -> `()` or exception | Refuses to cross the trust boundary unless GHC actually produced both required artifacts. |
 | [`runnerCompilerArguments`](../validator/SubmissionValidation.hs#L659-L692) | Full `Toolchain` -> package-selection `[String]` | Adds the runner ID to base and public IDs; reused by runner compile and link, including the tournament runner. |
-| [`buildRunner`](../validator/SubmissionBenchmarks.hs#L274-L376) | Workspace + `Toolchain` -> executable path or failure report | Compiles the repository-controlled `Main.hs` to `Main.o`, then separately links it with `Submission.o`. |
-| [`runnerArguments`](../validator/SubmissionBenchmarks.hs#L490-L494) | `DevelopmentMatch Cooperate 1 (MatchId 1)` -> `["cooperate", "1"]` | Demonstrates the runtime boundary: compile-time unit IDs are gone once the executable exists. |
+| [`buildRunner`](../validator/SubmissionBenchmarks.hs#L278-L380) | Workspace + `Toolchain` -> executable path or failure report | Compiles the repository-controlled `Main.hs` to `Main.o`, then separately links it with `Submission.o`. |
+| [`runnerArguments`](../validator/SubmissionBenchmarks.hs#L494-L498) | `DevelopmentMatch Cooperate 1 (MatchId 1)` -> `["cooperate", "1"]` | Demonstrates the runtime boundary: compile-time unit IDs are gone once the executable exists. |

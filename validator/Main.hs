@@ -11,6 +11,12 @@ import SubmissionBenchmarks
   , infrastructureErrorReport
   , runBaselines
   )
+import SubmissionMatch
+  ( encodeMatchReport
+  , matchErrorReport
+  , matchExitCode
+  , runHeadToHead
+  )
 import SubmissionTournament
   ( encodeTournamentReport
   , runTournament
@@ -49,6 +55,7 @@ main = do
   arguments <- getArgs
   case arguments of
     "baselines" : baselineArguments -> runBaselinesCommand baselineArguments
+    "match" : matchArguments -> runMatchCommand matchArguments
     "tournament" : tournamentArguments -> runTournamentCommand tournamentArguments
     "prompt" : promptArguments -> runPromptCommand promptArguments
     _ -> runValidationCommand arguments
@@ -103,6 +110,40 @@ parseBaselinesArguments _ = Left "expected one submission path"
 
 baselinesUsage :: String
 baselinesUsage = "usage: osgt baselines PATH [--include-matches]"
+
+-- | Always print exactly one JSON report, as the baselines command does.
+runMatchCommand :: [String] -> IO ()
+runMatchCommand arguments = do
+  report <-
+    case parseMatchArguments arguments of
+      Left message ->
+        pure (matchErrorReport "arguments" [message ++ "; " ++ matchUsage])
+      Right (submissionPath, opponentPath, includeMatches) -> do
+        outcome <- try (runHeadToHead includeMatches submissionPath opponentPath)
+        case outcome of
+          Left exception ->
+            pure
+              ( matchErrorReport
+                  "infrastructure"
+                  [ "match failed: "
+                      ++ displayException (exception :: SomeException)
+                  ]
+              )
+          Right result -> pure result
+  LBS8.putStrLn (encodeMatchReport report)
+  exitWith (matchExitCode report)
+
+parseMatchArguments :: [String] -> Either String (FilePath, FilePath, Bool)
+parseMatchArguments [submissionPath, opponentPath] =
+  Right (submissionPath, opponentPath, False)
+parseMatchArguments [submissionPath, opponentPath, "--include-matches"] =
+  Right (submissionPath, opponentPath, True)
+parseMatchArguments [_submissionPath, _opponentPath, option] =
+  Left ("unknown option: " ++ option)
+parseMatchArguments _ = Left "expected a submission path and an opponent path"
+
+matchUsage :: String
+matchUsage = "usage: osgt match SUBMISSION OPPONENT [--include-matches]"
 
 -- | Always print exactly one JSON report, as the baselines command does.
 runTournamentCommand :: [String] -> IO ()
