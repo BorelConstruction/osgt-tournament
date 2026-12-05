@@ -875,6 +875,12 @@ A match ID is not secret and contains no part of either master seed. Knowing an
 ID does not help someone calculate a master seed, assuming HMAC-SHA256 remains
 secure.
 
+Since 2026-12-04 the `tournament` command no longer derives seeds from match
+IDs: it derives them from match keys, the two entrants' IDs and the repetition
+(Section 34), and its match IDs only name matches in its logs. The rules of
+this section still govern the development suite, the `match` command, and
+`runMatch`.
+
 ### 17.2 How we calculate values for one match
 
 The runner uses HMAC-SHA256 four times for each match. Each calculation uses
@@ -892,7 +898,8 @@ also call this big-endian byte order.
 
 This is randomness format `v2`. Format `v1` had one Depth row instead of the
 two Stops rows: label `osgt/depth/v1`, whose first eight bytes seeded the
-SplitMix64 generator that chose the match's single depth.
+SplitMix64 generator that chose the match's single depth. Tournament matches
+use other labels and inputs (Section 34).
 
 The different labels ensure that the four calculations have different inputs.
 Keep these exact labels and byte rules unchanged for old matches
@@ -923,7 +930,9 @@ change later values received by the caller.
 
 Strategies can only
 call `uniform`. Bot A and bot B have different keys and cannot consume values
-from each other's sequences.
+from each other's sequences. The one exception is a tournament with shared
+seeds (Section 34): there both runs of a match get the same keys, though each
+run still consumes its own copy of the streams in its own process.
 
 ### 17.4 Generating, storing, releasing, and reusing seeds
 
@@ -978,7 +987,9 @@ the runner protocol tags (`OSGT_RUN_REQUEST_V3`, `OSGT_RUN_V3`,
 `OSGT_MATCH_V4`) keep their current values when what they name changes. Nothing has been run that needs to be
 reproduced, and bumping them made the real changes harder to trace. Until we
 agree that the design is settled, the git commit hash identifies the exact
-code.
+code. Since 2026-12-04 the tournament summary records it as `code_version`,
+with whether tracked files had uncommitted changes (Section 34); tournaments
+run before then, which do exist by now, record no commit.
 
 The private archive also contains the two master seeds. `MatchResult` contains
 the actions and payoffs. The tournament log stores the public match ID beside
@@ -1472,10 +1483,12 @@ that tournament be repeated with programs that such probes were built for.
   time, memory, and call limits and the same failure rule. The generated
   runner takes them from the private runner package, after the submissions.
 - The matches among the strategies come first, exactly as without baselines,
-  and the matches that involve a baseline follow. Match IDs, and therefore
-  seeds, of the strategies' own matches do not change, so with the same seeds
-  file a run with baselines repeats every match of the run without them.
-  The difference between the two runs is then only the added matches.
+  and the matches that involve a baseline follow, so the strategies' own
+  matches keep their match IDs. Their seeds come from their entrants' IDs
+  (Section 34), so with the same seeds file a run with baselines repeats every
+  match of the run without them. The difference between the two runs is then
+  only the added matches. (Until Section 34, this order was what kept the
+  seeds unchanged.)
 
 What the option measures differs from the held-out evaluation of Section 10.
 The models saw these baselines' source during development, and the prompt
@@ -1487,7 +1500,8 @@ configuration turns it on.
 
 **Match list.** Match IDs run from 1 in pair order and then repetition order,
 with the pairs of strategies before the pairs that include a baseline, so the
-list depends only on the configuration. The command writes it to
+list depends only on the configuration. The IDs only name matches in the logs:
+a match's seeds come from its key (Section 34). The command writes the list to
 `match-list.jsonl` before compiling anything. The rules of Section 17 still
 apply: generate the master seeds after the configuration is final, and never
 reuse them for other matches.
@@ -1506,9 +1520,10 @@ compile, no match is played. The status is then `compile_error`, the exit
 code is 1, and the configuration must change, which changes the match list.
 
 **Execution.** Matches run one at a time. For each match, the parent derives
-each position's run setup with `Match.finalRunSetup`, the function that
-`runMatch` uses: the stop probability, the simulate-call limit, and that
-position's stop seed and bot seed. It then performs the two final bot runs in
+each position's run setup with `Match.tournamentRunSetup` from the match's key
+(Section 34): the stop probability, the simulate-call limit, and that
+position's stop seed and bot seed. `runMatchWith` plays a match in one process
+from the same setups. The parent then performs the two final bot runs in
 separate fresh child processes. On standard input it sends each child only
 that run's acting and opposing positions and its setup, as one
 `OSGT_RUN_REQUEST_V3` line that `TournamentChild` both writes and reads. The
@@ -1710,3 +1725,128 @@ action against stop decisions computed from the development seeds and
 IDs 1001 to 1010. They also check that a second call repeats the report
 exactly, that failed runs score as `D`, and that the opponent's exception
 text and the development values stay out of the output.
+
+## 34. Tournament Seeds from Match Keys, and Shared Seeds
+
+Adopted 2026-12-04 at the researcher's request, in two parts that change the
+same derivation.
+
+**Seeds from match keys.** Until now the tournament flattened its matches into
+one list, numbered them, and derived each match's seeds from its number
+(Section 17). The list's order therefore decided every match's random values.
+The researcher found this "loose", and it showed in three places. Inserting or
+reordering a strategy in the configuration changed the seeds of pairs that had
+not changed. `include_baselines` had to list the strategies' pairs first only to
+keep their seeds (Section 31). The development suite and the `match` command
+stay apart only through number ranges (1--70 and 1001--1010).
+
+A tournament match is now identified by its key: the IDs of its two entrants,
+as the configuration names them, and its repetition (`TournamentSeeds.MatchKey`).
+Each final bot run's stop seed and bot seed are HMAC-SHA256 under the depth and
+bot master seeds, over this message:
+
+- the label `osgt/tournament-stop/v1` or `osgt/tournament-bot/v1`;
+- the two entrant IDs, sorted by code point, each as its UTF-8 length in eight
+  big-endian bytes followed by its UTF-8 bytes;
+- the repetition, in eight big-endian bytes;
+- one byte, 0 when the run's acting entrant has the first sorted ID and 1
+  otherwise; in a match against its own copy, player A counts as first.
+
+The lengths make the encoding unambiguous. Sorting makes a run's seeds
+independent of which entrant is player A, so listing the strategies in another
+order changes no run, only match IDs and positions. Adding entrants changes no
+existing match, and a configuration with a subset of the strategies repeats
+exactly their matches. Renaming an entrant gives its matches new random values.
+Match IDs remain, as row numbers in `match-list.jsonl` and `matches.jsonl`
+and in failure reports, because the other repository's notebook reads them.
+The match order is unchanged.
+
+The researcher asked whether the generator should instead be "advanced
+roundwise or matchwise". It is still derived, not advanced. If a repetition
+continued the previous one's generator, its values would depend on how many
+values earlier matches consumed, which depends on the bots. One bot's extra
+simulate calls would then change later matches between other bots. A match
+could no longer be replayed alone, and each child process would have to send
+its generator state back to the parent. With derivation, the hierarchy
+"tournament, pair, repetition, run" is simply the key.
+
+The development suite and `match` keep the numbered rule of Section 17 and
+their development seeds. Their results, which models see, do not change.
+
+**Shared seeds.** The researcher wants to identify strategies that play in
+exactly the same way, for example two generation runs that produced the same
+algorithm in different code. With independent seeds such strategies still get
+different records, because each of their matches draws different values. Their
+records are equal only in distribution, which ten repetitions cannot
+establish. The required configuration field `shared_seeds` therefore selects a
+second rule, under the labels `osgt/shared-stop/v1` and `osgt/shared-bot/v1`,
+whose message is the label followed only by the repetition. Every run of one
+repetition then gets the same seeds, whatever its pair or position.
+
+- The seeds vary by repetition, rather than one set serving every match. With
+  one set, the repetitions of a pair would be exact copies and add nothing;
+  with one set per repetition, two strategies must agree under each
+  repetition's different values.
+- Position is left out of the message. With seeds per position, a strategy
+  listed between two others plays A against one and B against the other, and
+  the two could not be compared against it. The alternative was to keep seeds
+  per position and play every pair in both orders. That keeps the two runs of a
+  match independent but doubles the matches. For identification it was not
+  worth the cost.
+- The cost is that both runs of a match draw the same values. Two bots that
+  randomize the same way then always choose the same action, and an entrant's
+  luck in a repetition is the same against every opponent. For this reason
+  the researcher had argued against shared seeds for scoring earlier the same
+  day. The scores of a run with shared seeds are therefore not tournament
+  results. Such a run is a diagnostic beside the tournament with independent
+  seeds, never a replacement for it.
+
+With shared seeds, `summary.json` lists `identical_play_groups`, computed by
+`Tournament.identicalPlayGroups`. Two entrants belong together when swapping
+them changes no run's status, returned action, or simulate calls: against every
+other entrant in both directions and in every repetition, against each other,
+and against their own copies with self-play. Simulate-call counts make the test
+sharp. An extra simulate call, even one whose result is unused, shifts which
+later calls stop, so it counts as playing differently. Failure text is not
+compared, because an exception's text names the strategy's package unit, nor
+are a crash's exit code and error output. Swaps compose, so belonging together
+is an equivalence, and the groups are its classes. They are computed only for a
+completed tournament, and they are null otherwise. A difference proves that two
+entrants play differently. Equal records show only that no difference appeared
+against these opponents and these values. More repetitions and
+`include_baselines` strengthen the test, and baselines also reveal a strategy
+that plays exactly like a baseline the models saw. Runs that end near their
+time limit may still differ.
+
+**Code version.** Every tournament seed changed. Tournaments run with earlier
+code, such as the researcher's run of 2026-11-27 and the other repository's
+tournaments 001--003, can be repeated only with that code. The randomness
+format stays `v2` until the design is settled (Section 17.5). The summary
+therefore records `code_version`, the git commit of the repository whose
+`osgt` build ran the tournament, and whether its tracked files had
+uncommitted changes. When git cannot say, for example in a copy without its
+repository, the field is null and the tournament runs as usual.
+
+**Tests.** Known-answer vectors for both rules, computed independently with
+Python's `hmac`, `hashlib`, and `struct` from the byte layout above. Core tests
+check:
+
+- that a tournament match played through `runMatchWith` equals its separate
+  runs;
+- that listing the entrants the other way round only swaps the positions;
+- that copies of a bot play identically under shared seeds and not under
+  independent ones;
+- the grouping rules, including failure text, self-play, and later
+  repetitions.
+
+Integration tests check:
+
+- each child's stops against the seeds file under both rules;
+- that reversing the configuration's strategy order changes no run;
+- that a fixture listed twice under different IDs forms the only group;
+- that the field is required;
+- the shape of `code_version`.
+
+The round-robin test now uses three repetitions. Under the test seeds, only
+the third repetition's run of the fair fixture against defect stops at its
+first call, and the test needs both outcomes.

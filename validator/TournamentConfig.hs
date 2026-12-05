@@ -44,6 +44,11 @@ data TournamentConfig = TournamentConfig
   , -- | Whether the development baselines enter as well, after the
     -- strategies (see 'configEntrantIds').
     configIncludeBaselines :: !Bool
+  , -- | Whether every run of a repetition gets the same seeds
+    -- ('TournamentSeeds.SharedSeeds'), so that entrants that play in exactly
+    -- the same way produce identical results. Otherwise every run gets seeds
+    -- of its own ('TournamentSeeds.IndependentSeeds').
+    configSharedSeeds :: !Bool
   , -- | Wall-clock limit for one final bot run, including process start-up.
     configRunTimeoutSeconds :: !Int
   , -- | Heap cap of the process that performs one final bot run.
@@ -92,6 +97,7 @@ data RawConfig = RawConfig
   , rawSimulateCallLimit :: Int
   , rawIncludeSelfPlay :: Bool
   , rawIncludeBaselines :: Bool
+  , rawSharedSeeds :: Bool
   , rawRunTimeoutSeconds :: Int
   , rawRunMemoryLimitMegabytes :: Int
   , rawStrategies :: [(String, FilePath)]
@@ -128,6 +134,7 @@ readTournamentConfig configPath = do
                       , configSimulateCallLimit = rawSimulateCallLimit raw
                       , configIncludeSelfPlay = rawIncludeSelfPlay raw
                       , configIncludeBaselines = rawIncludeBaselines raw
+                      , configSharedSeeds = rawSharedSeeds raw
                       , configRunTimeoutSeconds = rawRunTimeoutSeconds raw
                       , configRunMemoryLimitMegabytes = rawRunMemoryLimitMegabytes raw
                       , configStrategies =
@@ -152,6 +159,7 @@ parseRawConfig =
       , "simulate_call_limit"
       , "include_self_play"
       , "include_baselines"
+      , "shared_seeds"
       , "run_timeout_seconds"
       , "run_memory_limit_megabytes"
       , "strategies"
@@ -164,6 +172,7 @@ parseRawConfig =
       <*> fields .: "simulate_call_limit"
       <*> fields .: "include_self_play"
       <*> fields .: "include_baselines"
+      <*> fields .: "shared_seeds"
       <*> fields .: "run_timeout_seconds"
       <*> fields .: "run_memory_limit_megabytes"
       <*> mapM parseStrategy strategyValues

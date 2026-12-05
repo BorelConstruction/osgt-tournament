@@ -12,6 +12,7 @@ module Tournament
   , scoredPayoffs
   , StrategySummary (..)
   , summarizeStrategies
+  , identicalPlayGroups
   ) where
 
 import qualified Data.List as List
@@ -33,8 +34,10 @@ data PlannedMatch = PlannedMatch
 -- each pair's repetitions get consecutive IDs, pair by pair. For example,
 -- with strategies [x, y, z], two repetitions, and self-play, matches 1-2 are
 -- x vs x, 3-4 are x vs y, 5-6 are x vs z, 7-8 are y vs y, 9-10 are y vs z,
--- and 11-12 are z vs z. An ID therefore depends only on the configuration,
--- not on the order in which matches run.
+-- and 11-12 are z vs z. An ID only names a match in the logs: the tournament
+-- derives a match's seeds from its entrants' IDs and its repetition
+-- ('TournamentSeeds.MatchKey'), so neither the IDs nor this order affect any
+-- result.
 planRoundRobin :: Int -> Int -> Bool -> [PlannedMatch]
 planRoundRobin strategyCount = planTournament strategyCount 0
 
@@ -43,10 +46,9 @@ planRoundRobin strategyCount = planTournament strategyCount 0
 -- Every pair of entrants plays, under the same self-play rule.
 --
 -- The matches among the configured strategies come first, exactly as
--- 'planRoundRobin' lists them, so they keep their IDs, and therefore their
--- seeds, whether or not baselines take part. With the same seeds, a tournament
--- with baselines repeats every match of the one without and adds the matches
--- that involve a baseline. Those follow in the same pair order, with IDs
+-- 'planRoundRobin' lists them, so they keep their IDs whether or not
+-- baselines take part, and a report lists them in the same places. The
+-- matches that involve a baseline follow in the same pair order, with IDs
 -- continuing from there. For example, with strategies [x, y, z], one baseline
 -- b, one repetition, and no self-play, matches 1-3 are x vs y, x vs z, and
 -- y vs z, and matches 4-6 are x vs b, y vs b, and z vs b.
@@ -191,6 +193,90 @@ addMatch index summary completed
     outcomeA = completedOutcomeA completed
     outcomeB = completedOutcomeB completed
     (payoffA, payoffB) = scoredPayoffs completed
+
+-- | Groups of entrants that played in exactly the same way, for a tournament
+-- with shared seeds ('TournamentSeeds.SharedSeeds'), where every run of a
+-- repetition receives the same random values. Each match comes with the
+-- simulate calls of its runs A and B, when known. The caller must pass every
+-- match of a completed tournament.
+--
+-- Two entrants belong together when swapping them changes no run. For every
+-- other entrant and repetition, their runs against that entrant ended the
+-- same way, with the same action or kind of failure and the same simulate
+-- calls, and so did that entrant's runs against each of them. Their runs
+-- against each other must match too, and so must their runs against their own
+-- copies when self-play is on. Failure text is not compared: an exception's
+-- text names the package unit of the strategy that raised it.
+--
+-- Swaps compose, so belonging together is an equivalence, and each entrant is
+-- compared only with the first member of each group. Groups list entrant
+-- positions in increasing order and are ordered by their first members; only
+-- groups of two or more appear. With independent seeds the result means
+-- little, because entrants that play the same way still face different random
+-- values.
+identicalPlayGroups :: Int -> [(CompletedMatch, Maybe Int, Maybe Int)] -> [[Int]]
+identicalPlayGroups entrantCount matches =
+  [ members
+  | (_, members@(_ : _ : _)) <- List.foldl' place [] [0 .. entrantCount - 1]
+  ]
+  where
+    place groups entrant =
+      case break (\(first, _) -> playsLike first entrant) groups of
+        (before, (first, members) : after) ->
+          before ++ (first, members ++ [entrant]) : after
+        (_, []) -> groups ++ [(entrant, [entrant])]
+
+    -- Each entrant's runs as (other entrant, repetition, slot, run), sorted
+    -- by the first three. Slot 0 holds the entrant's own run and slot 1 the
+    -- other entrant's; in a match against its own copy, slot 0 holds player
+    -- A's run.
+    profiles = map profileOf [0 .. entrantCount - 1]
+    profileOf entrant =
+      List.sortOn
+        (\(other, repetition, slot, _) -> (other, repetition, slot))
+        (concatMap (entriesFor entrant) matches)
+    entriesFor entrant (completed, callsA, callsB)
+      | entrantA == entrant && entrantB == entrant =
+          [(entrant, repetition, 0 :: Int, runA), (entrant, repetition, 1, runB)]
+      | entrantA == entrant = [(entrantB, repetition, 0, runA), (entrantB, repetition, 1, runB)]
+      | entrantB == entrant = [(entrantA, repetition, 0, runB), (entrantA, repetition, 1, runA)]
+      | otherwise = []
+      where
+        plan = completedPlan completed
+        entrantA = plannedStrategyA plan
+        entrantB = plannedStrategyB plan
+        repetition = plannedRepetition plan
+        runA = (withoutFailureText (completedOutcomeA completed), callsA)
+        runB = (withoutFailureText (completedOutcomeB completed), callsB)
+
+    -- Whether swapping x and y changes no run. Their runs against each other
+    -- must agree in both directions, their self-play runs must agree, and
+    -- every other entrant must see the same runs with each of them.
+    playsLike x y =
+      runsWith x y == runsWith y x
+        && runsWith x x == runsWith y y
+        && runsWithOthers x == runsWithOthers y
+      where
+        runsWith entrant other =
+          [ (repetition, slot, run)
+          | (opponent, repetition, slot, run) <- profiles !! entrant
+          , opponent == other
+          ]
+        runsWithOthers entrant =
+          [ entry
+          | entry@(opponent, _, _, _) <- profiles !! entrant
+          , opponent /= x
+          , opponent /= y
+          ]
+
+-- | A run outcome without the parts that may differ between entrants that
+-- play in the same way: an exception's text names the strategy's package
+-- unit, and a crash's exit code and error output come from the operating
+-- system.
+withoutFailureText :: RunOutcome -> RunOutcome
+withoutFailureText (RunFailed (RunRaisedException _)) = RunFailed (RunRaisedException "")
+withoutFailureText (RunFailed (RunCrashed _ _)) = RunFailed (RunCrashed 0 "")
+withoutFailureText outcome = outcome
 
 addMatchPayoff :: Rational -> StrategySummary -> StrategySummary
 addMatchPayoff matchPayoff summary =

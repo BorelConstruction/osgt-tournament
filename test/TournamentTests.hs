@@ -1,6 +1,6 @@
 module TournamentTests (runTournamentTests) where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (forM, forM_, unless)
 import Data.Ratio ((%))
 import Data.Word (Word64)
 import GameAPI
@@ -9,13 +9,18 @@ import Match
   , FinalRunResult (..)
   , MatchConfig (..)
   , MatchId (..)
+  , MatchKey (..)
   , MatchResult (..)
+  , TournamentMatchConfig (..)
+  , TournamentSeeding (IndependentSeeds, SharedSeeds)
   , TournamentSeeds (..)
   , finalRunSetup
   , parseBotMasterSeedHex
   , parseDepthMasterSeedHex
   , runFinalBot
   , runMatch
+  , runMatchWith
+  , tournamentRunSetup
   )
 import Tournament
   ( CompletedMatch (..)
@@ -23,6 +28,7 @@ import Tournament
   , RunFailure (..)
   , RunOutcome (..)
   , StrategySummary (..)
+  , identicalPlayGroups
   , planRoundRobin
   , planTournament
   , scoredAction
@@ -38,6 +44,8 @@ runTournamentTests = do
   testFailedRunsScoreAsDefection
   testStrategySummaries
   testFinalBotRunsReproduceRunMatch
+  testTournamentRunSetups
+  testIdenticalPlayGroups
 
 testRoundRobinWithSelfPlay :: IO ()
 testRoundRobinWithSelfPlay = do
@@ -196,6 +204,172 @@ testFinalBotRunsReproduceRunMatch =
       [ ("random mirror against coin", randomMirror, coin)
       , ("random mirror against itself", randomMirror, randomMirror)
       ]
+
+-- | Under both seeding rules, a tournament match played through
+-- 'runMatchWith' equals its two runs played separately, and listing the
+-- entrants the other way round only swaps the positions. With shared seeds,
+-- two copies of a bot under different IDs play identically against the same
+-- opponent; with independent seeds they do not.
+testTournamentRunSetups :: IO ()
+testTournamentRunSetups = do
+  forM_ [IndependentSeeds, SharedSeeds] $ \seeding ->
+    forM_ [1 .. 20] $ \repetition -> do
+      let setups entrantA entrantB =
+            tournamentRunSetup seeds (tournamentConfig seeding entrantA entrantB repetition)
+          label = show seeding ++ " repetition " ++ show repetition
+      expected <- runMatchWith (setups "mirror" "coin") randomMirror coin
+      resultA <- runFinalBot (setups "mirror" "coin" BotA) randomMirror coin
+      resultB <- runFinalBot (setups "mirror" "coin" BotB) coin randomMirror
+      assertEqual
+        (label ++ ": separate runs")
+        (matchActionA expected, matchActionB expected, matchSimulateCallsA expected, matchSimulateCallsB expected)
+        (finalRunAction resultA, finalRunAction resultB, finalRunSimulateCalls resultA, finalRunSimulateCalls resultB)
+      mirrored <- runMatchWith (setups "coin" "mirror") coin randomMirror
+      assertEqual
+        (label ++ ": entrants listed the other way round")
+        (matchActionA expected, matchActionB expected, matchSimulateCallsA expected, matchSimulateCallsB expected)
+        (matchActionB mirrored, matchActionA mirrored, matchSimulateCallsB mirrored, matchSimulateCallsA mirrored)
+  copies <-
+    forM [IndependentSeeds, SharedSeeds] $ \seeding ->
+      mapM
+        ( \repetition -> do
+            first <-
+              runMatchWith
+                (tournamentRunSetup seeds (tournamentConfig seeding "mirror-1" "coin" repetition))
+                randomMirror
+                coin
+            second <-
+              runMatchWith
+                (tournamentRunSetup seeds (tournamentConfig seeding "mirror-2" "coin" repetition))
+                randomMirror
+                coin
+            pure (first == second)
+        )
+        [1 .. 20]
+  case copies of
+    [independentCopies, sharedCopies] -> do
+      assertEqual "with shared seeds, copies play identically" True (and sharedCopies)
+      assertEqual "with independent seeds, copies draw their own values" False (and independentCopies)
+    _ -> ioError (userError "expected one result per seeding rule")
+
+-- | Entrants that every opponent saw play alike, and that played alike
+-- against each other and against their own copies, form a group.
+testIdenticalPlayGroups :: IO ()
+testIdenticalPlayGroups = do
+  let twins =
+        [ played 0 1 1 (completedWith C 3) (completedWith C 3)
+        , played 0 2 1 (completedWith C 5) (completedWith D 1)
+        , played 1 2 1 (completedWith C 5) (completedWith D 1)
+        ]
+  assertEqual "two entrants that played alike" [[0, 1]] (identicalPlayGroups 3 twins)
+  assertEqual
+    "an opponent that saw them differently"
+    []
+    (identicalPlayGroups 3 (replaceAt 2 (played 1 2 1 (completedWith C 5) (completedWith D 2)) twins))
+  assertEqual
+    "different runs against each other"
+    []
+    (identicalPlayGroups 3 (replaceAt 0 (played 0 1 1 (completedWith C 3) (completedWith D 3)) twins))
+  assertEqual
+    "a difference in a later repetition"
+    []
+    ( identicalPlayGroups
+        3
+        ( twins
+            ++ [ played 0 1 2 (completedWith C 1) (completedWith C 1)
+               , played 0 2 2 (completedWith D 0) (completedWith C 1)
+               , played 1 2 2 (completedWith C 0) (completedWith C 1)
+               ]
+        )
+    )
+  assertEqual
+    "exception text, which names the package unit, is not compared"
+    [[0, 1]]
+    ( identicalPlayGroups
+        3
+        [ played 0 1 1 (completedWith C 3) (completedWith C 3)
+        , played 0 2 1 (raised "osgt-submission-s0: boom") (completedWith D 1)
+        , played 1 2 1 (raised "osgt-submission-s1: boom") (completedWith D 1)
+        ]
+    )
+  assertEqual
+    "self-play runs are compared too"
+    [[0, 1]]
+    (identicalPlayGroups 2 selfPlay)
+  assertEqual
+    "different self-play runs"
+    []
+    (identicalPlayGroups 2 (replaceAt 2 (played 1 1 1 (completedWith C 2) (completedWith C 3)) selfPlay))
+  assertEqual
+    "groups in order of their first members"
+    [[0, 2], [1, 4]]
+    (identicalPlayGroups 5 (fromBehaviours [7, 8, 7, 9, 8]))
+  assertEqual
+    "three entrants that played alike"
+    [[1, 2, 3]]
+    (identicalPlayGroups 4 (fromBehaviours [5, 6, 6, 6]))
+  assertEqual "no two alike" [] (identicalPlayGroups 3 (fromBehaviours [1, 2, 3]))
+  where
+    selfPlay =
+      [ played 0 0 1 (completedWith C 2) (completedWith C 2)
+      , played 0 1 1 (completedWith D 1) (completedWith D 1)
+      , played 1 1 1 (completedWith C 2) (completedWith C 2)
+      ]
+    completedWith action calls = (RunCompleted action, Just calls)
+    raised message = (RunFailed (RunRaisedException message), Nothing)
+    replaceAt index value items = take index items ++ value : drop (index + 1) items
+    -- Every pair of entrants plays once; a run depends only on the acting
+    -- entrant's and the opponent's behaviours, so entrants with the same
+    -- behaviour play alike.
+    fromBehaviours behaviours =
+      [ played
+          entrantA
+          entrantB
+          1
+          (runOf (behaviours !! entrantA) (behaviours !! entrantB))
+          (runOf (behaviours !! entrantB) (behaviours !! entrantA))
+      | entrantA <- [0 .. length behaviours - 1]
+      , entrantB <- [entrantA + 1 .. length behaviours - 1]
+      ]
+    runOf acting opponent =
+      completedWith (if acting == opponent then C else D) (10 * acting + opponent)
+
+played
+  :: Int
+  -> Int
+  -> Int
+  -> (RunOutcome, Maybe Int)
+  -> (RunOutcome, Maybe Int)
+  -> (CompletedMatch, Maybe Int, Maybe Int)
+played strategyA strategyB repetition (outcomeA, callsA) (outcomeB, callsB) =
+  ( CompletedMatch
+      { completedPlan =
+          PlannedMatch
+            { plannedMatchId = MatchId 1
+            , plannedRepetition = repetition
+            , plannedStrategyA = strategyA
+            , plannedStrategyB = strategyB
+            }
+      , completedOutcomeA = outcomeA
+      , completedOutcomeB = outcomeB
+      }
+  , callsA
+  , callsB
+  )
+
+tournamentConfig :: TournamentSeeding -> String -> String -> Int -> TournamentMatchConfig
+tournamentConfig seeding entrantA entrantB repetition =
+  TournamentMatchConfig
+    { tournamentMatchKey =
+        MatchKey
+          { matchKeyEntrantA = entrantA
+          , matchKeyEntrantB = entrantB
+          , matchKeyRepetition = repetition
+          }
+    , tournamentMatchSeeding = seeding
+    , tournamentMatchStopProbability = 1 % 3
+    , tournamentMatchSimulateCallLimit = 1000
+    }
 
 randomMirror :: Bot
 randomMirror = bot $ \opponent -> do

@@ -43,6 +43,7 @@ import SubmissionTournament
   , buildTournamentRunner
   , compilationFailureStatus
   , compileStrategy
+  , numberedRunSetups
   , playMatch
   , runStatusText
   )
@@ -148,6 +149,9 @@ headToHeadConfig submissionPath opponentPath =
     , configSimulateCallLimit = developmentSimulateCallLimit
     , configIncludeSelfPlay = False
     , configIncludeBaselines = False
+    , -- Unused: the matches' seeds come from their numbered IDs
+      -- ('numberedRunSetups'), not from the tournament's rule.
+      configSharedSeeds = False
     , configRunTimeoutSeconds = matchTimeoutSeconds
     , configRunMemoryLimitMegabytes = matchMemoryLimitMegabytes
     , configStrategies =
@@ -216,7 +220,8 @@ playInOrder config executable = do
   environment <- sanitizedEnvironment
   let play completed [] = pure (Right (reverse completed))
       play completed (planned : rest) = do
-        outcome <- playMatch config developmentSeeds environment executable planned
+        outcome <-
+          playMatch config (numberedRunSetups config developmentSeeds) environment executable planned
         case outcome of
           Left diagnostics -> pure (Left (plannedMatchId planned, diagnostics))
           Right record -> play (record : completed) rest

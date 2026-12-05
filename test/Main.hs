@@ -39,9 +39,13 @@ import Simulation
   )
 import TournamentSeeds
   ( BotPosition (BotA, BotB)
+  , MatchKey (..)
+  , TournamentSeeding (IndependentSeeds, SharedSeeds)
   , botSeedBytes
   , deriveBotSeed
   , deriveStopSeed
+  , deriveTournamentBotSeed
+  , deriveTournamentStopSeed
   , parseBotSeedHex
   , parseStopSeedHex
   , stopSeedBytes
@@ -66,6 +70,7 @@ main = do
   testRepeatedSimulationReachesTheLimit
   testSeedCodec
   testSeedDerivation
+  testTournamentSeedDerivation
   testChaChaKnownSequence
   testStopKnownSequence
   testUniformBounds
@@ -335,6 +340,91 @@ testSeedDerivation = do
     "bot B uses its versioned derivation domain"
     (botSeedBytes expectedBotB)
     (botSeedBytes (deriveBotSeed botMaster identifier0 BotB))
+
+-- | Expected values were computed independently with Python's hmac, hashlib,
+-- and struct modules from the byte layout that 'deriveTournamentStopSeed'
+-- documents: the label, then for independent seeds the two entrant IDs in
+-- sorted order with their lengths, the repetition, and the acting side, and
+-- for shared seeds the repetition alone.
+testTournamentSeedDerivation :: IO ()
+testTournamentSeedDerivation = do
+  let depthMaster = tournamentDepthMasterSeed tournamentSeeds
+      botMaster = tournamentBotMasterSeed tournamentSeeds
+      key entrantA entrantB repetition =
+        MatchKey
+          { matchKeyEntrantA = entrantA
+          , matchKeyEntrantB = entrantB
+          , matchKeyRepetition = repetition
+          }
+      stopFor seeding matchKey position =
+        stopSeedBytes (deriveTournamentStopSeed seeding depthMaster matchKey position)
+      botFor seeding matchKey position =
+        botSeedBytes (deriveTournamentBotSeed seeding botMaster matchKey position)
+      expectedStop label encoded =
+        stopSeedBytes (expectRight label (parseStopSeedHex encoded))
+      expectedBot label encoded =
+        botSeedBytes (expectRight label (parseBotSeedHex encoded))
+      alphaBeta = key "alpha" "beta" 1
+      betaAlpha = key "beta" "alpha" 1
+  assertEqual
+    "independent stop seed of player A"
+    (expectedStop "alpha A" "37a93df0dd34c66c27f316de56de86e5281498e10aec5839064fbbb80a448c36")
+    (stopFor IndependentSeeds alphaBeta BotA)
+  assertEqual
+    "independent stop seed of player B"
+    (expectedStop "beta B" "00b077a33beddbd4aface0129b4950c70200db135aa2d714312db0e8f21ef6bc")
+    (stopFor IndependentSeeds alphaBeta BotB)
+  assertEqual
+    "listing the entrants the other way round keeps the first entrant's seed"
+    (stopFor IndependentSeeds alphaBeta BotA)
+    (stopFor IndependentSeeds betaAlpha BotB)
+  assertEqual
+    "listing the entrants the other way round keeps the second entrant's seed"
+    (stopFor IndependentSeeds alphaBeta BotB)
+    (stopFor IndependentSeeds betaAlpha BotA)
+  assertEqual
+    "player A against its own copy"
+    (expectedStop "self A" "af92313c298c03723d302b7216db103658b36c6d002cdbc3ad5982a203756e61")
+    (stopFor IndependentSeeds (key "alpha" "alpha" 2) BotA)
+  assertEqual
+    "player B against its own copy"
+    (expectedStop "self B" "301549ac7422fc81d26106123d4049f3097e20f0fa0c84ca38d2d12c709a33eb")
+    (stopFor IndependentSeeds (key "alpha" "alpha" 2) BotB)
+  assertEqual
+    "independent bot seed of player A"
+    (expectedBot "bot alpha A" "58a3b2eb98b13bc4dc7f37b8d70e512c528196117bf40dac958f266a6ecd4336")
+    (botFor IndependentSeeds alphaBeta BotA)
+  assertEqual
+    "configuration-style IDs, where player A's ID sorts second"
+    (expectedStop "long IDs" "08ee7f1e771b7e36fed5ee631fa953efe18790e8c065470ede77bd95518eec19")
+    (stopFor IndependentSeeds (key "claude-opus-5-5-001" "baseline-fair" 10) BotA)
+  assertEqual
+    "shared stop seed of repetition one"
+    (expectedStop "shared stop" "993f1f477b654ef18434cdfb69d315c4436a9ef4fe07a8cfba220336e0c4b7fb")
+    (stopFor SharedSeeds alphaBeta BotA)
+  assertEqual
+    "shared bot seed of repetition one"
+    (expectedBot "shared bot" "76eb00cca2d94aef89f092cc288b544a2062bf51b6ad66975c970de6d872974e")
+    (botFor SharedSeeds alphaBeta BotB)
+  assertEqual
+    "shared stop seed of repetition two"
+    (expectedStop "shared stop two" "4e0003f5dd87051b30050c32199a4dd4168ff56f093cb670f8d6b1e03599ca64")
+    (stopFor SharedSeeds (key "x" "y" 2) BotB)
+  assertTrue
+    "shared seeds ignore the pair and the position"
+    ( all
+        (== stopFor SharedSeeds alphaBeta BotA)
+        [ stopFor SharedSeeds (key entrantA entrantB 1) position
+        | (entrantA, entrantB) <- [("alpha", "beta"), ("beta", "alpha"), ("gamma", "gamma"), ("x", "y")]
+        , position <- [BotA, BotB]
+        ]
+    )
+  assertTrue
+    "independent seeds differ between repetitions"
+    (stopFor IndependentSeeds alphaBeta BotA /= stopFor IndependentSeeds (key "alpha" "beta" 2) BotA)
+  assertTrue
+    "a tournament match never reuses a numbered match's seed"
+    (stopFor IndependentSeeds alphaBeta BotA /= stopSeedBytes (deriveStopSeed depthMaster (MatchId 1) BotA))
 
 testChaChaKnownSequence :: IO ()
 testChaChaKnownSequence =

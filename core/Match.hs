@@ -10,11 +10,16 @@ module Match
   , MatchConfig (..)
   , MatchResult (..)
   , runMatch
+  , runMatchWith
   , BotPosition (..)
   , BotSeed
   , StopSeed
   , FinalRunSetup (..)
   , finalRunSetup
+  , MatchKey (..)
+  , TournamentSeeding (..)
+  , TournamentMatchConfig (..)
+  , tournamentRunSetup
   , FinalRunResult (..)
   , SimulateCallLimitExceeded (..)
   , runFinalBot
@@ -43,10 +48,14 @@ import TournamentSeeds
   , BotSeed
   , DepthMasterSeed
   , MatchId (..)
+  , MatchKey (..)
   , StopSeed
+  , TournamentSeeding (..)
   , TournamentSeeds (..)
   , deriveBotSeed
   , deriveStopSeed
+  , deriveTournamentBotSeed
+  , deriveTournamentStopSeed
   , parseBotMasterSeedHex
   , parseDepthMasterSeedHex
   , renderBotMasterSeedHex
@@ -93,11 +102,15 @@ runMatch
   -> Bot
   -> Bot
   -> IO MatchResult
-runMatch tournamentSeeds config botA botB = do
-  resultA <-
-    runFinalBot (finalRunSetup tournamentSeeds config BotA) botA botB
-  resultB <-
-    runFinalBot (finalRunSetup tournamentSeeds config BotB) botB botA
+runMatch tournamentSeeds config = runMatchWith (finalRunSetup tournamentSeeds config)
+
+-- | Run both bots, each with the setup that @setupFor@ gives its position,
+-- then calculate their payoffs. 'runMatch' passes the setups of a numbered
+-- match; a tournament match takes them from 'tournamentRunSetup'.
+runMatchWith :: (BotPosition -> FinalRunSetup) -> Bot -> Bot -> IO MatchResult
+runMatchWith setupFor botA botB = do
+  resultA <- runFinalBot (setupFor BotA) botA botB
+  resultB <- runFinalBot (setupFor BotB) botB botA
   let (payoffA, payoffB) =
         payoff (finalRunAction resultA) (finalRunAction resultB)
   evaluatedPayoffA <- evaluate payoffA
@@ -142,6 +155,46 @@ finalRunSetup tournamentSeeds config position =
           (matchId config)
           position
     }
+
+-- | Public settings of one tournament match. Unlike a 'MatchConfig', it names
+-- the match by its key, from which 'tournamentRunSetup' derives the seeds, so
+-- a match's random values do not depend on its place in the match list.
+data TournamentMatchConfig = TournamentMatchConfig
+  { tournamentMatchKey :: !MatchKey
+  , tournamentMatchSeeding :: !TournamentSeeding
+  , -- | As 'matchSimulationDepthStopProbability'.
+    tournamentMatchStopProbability :: !Rational
+  , -- | As 'matchSimulateCallLimit'.
+    tournamentMatchSimulateCallLimit :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | Derive the setup of the final bot run in the given position of a
+-- tournament match from the tournament seeds and the match's key. With
+-- independent seeds the two positions get different seeds; with shared seeds
+-- every run of the repetition gets the same ones.
+tournamentRunSetup
+  :: TournamentSeeds -> TournamentMatchConfig -> BotPosition -> FinalRunSetup
+tournamentRunSetup tournamentSeeds config position =
+  FinalRunSetup
+    { setupStopProbability = tournamentMatchStopProbability config
+    , setupSimulateCallLimit = tournamentMatchSimulateCallLimit config
+    , setupStopSeed =
+        deriveTournamentStopSeed
+          seeding
+          (tournamentDepthMasterSeed tournamentSeeds)
+          key
+          position
+    , setupBotSeed =
+        deriveTournamentBotSeed
+          seeding
+          (tournamentBotMasterSeed tournamentSeeds)
+          key
+          position
+    }
+  where
+    seeding = tournamentMatchSeeding config
+    key = tournamentMatchKey config
 
 -- | What one final bot run produced: its action and its number of simulate
 -- calls at every nesting level, including calls that stopped.

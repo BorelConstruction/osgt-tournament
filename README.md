@@ -389,6 +389,7 @@ matches or scores. Every field is required:
   "simulate_call_limit": 1000000,
   "include_self_play": false,
   "include_baselines": false,
+  "shared_seeds": false,
   "run_timeout_seconds": 5,
   "run_memory_limit_megabytes": 256,
   "strategies": [
@@ -420,11 +421,26 @@ Each pair of different entrants plays `repetitions_per_pair` matches. With
 copy. Bots cannot tell which position they occupy, so each pair is listed once,
 with the entrant that comes first as player A: the strategies in configuration
 order, then the baselines. Match IDs count from 1, first over the pairs of
-strategies and then over the pairs that include a baseline, so the match list
-depends only on the configuration. The strategies' own matches therefore get
-the same IDs, and the same seeds, with or without baselines: with the same
-seeds file, a run with `include_baselines` repeats every match of the run
-without it and adds the matches that involve a baseline.
+strategies and then over the pairs that include a baseline. A match ID only
+names a match in the logs.
+
+A match's random values come from the seeds file, the two entrants' IDs, and
+the repetition, never from its ID or its place in the list (see
+[Tournament seeds](#tournament-seeds)). Listing the strategies in another
+order, or adding entrants, therefore changes no match's random values: with
+the same seeds file, a run with `include_baselines` repeats every match of the
+run without it and adds the matches that involve a baseline, and a
+configuration with only two of the strategies repeats exactly their matches.
+
+With `shared_seeds` false, every run gets seeds of its own, so matches, and
+the two runs of a match, draw independent values. This is the setting for a
+tournament whose scores are results. With `shared_seeds` true, every run of
+one repetition gets the same seeds, whatever its pair or position. Two
+entrants that play in exactly the same way then produce identical runs against
+every opponent, and the summary groups them under `identical_play_groups`.
+Such a run is a diagnostic: both runs of a match draw the same values, and an
+entrant's luck in one repetition is the same against every opponent, so its
+scores are not those of a tournament with independent seeds.
 
 The seeds file holds the two secret master seeds in the format printed by the
 command under [Seeds and match IDs](#seeds-and-match-ids):
@@ -485,12 +501,28 @@ Each line of `matches.jsonl` contains `match_id`, `repetition`,
 
 - the status (`ok`, `compile_error`, or `error`);
 - the compiler, the randomness format version, and the settings;
+- `code_version`: the git commit of the repository whose build of `osgt` ran
+  the tournament (`git_commit`) and whether its tracked files had changes
+  (`uncommitted_changes`), or null when git could not say. Until the
+  randomness rules are settled they change without a new format version, so
+  the commit is what identifies them;
 - the planned and completed match counts;
 - for each strategy, its configured path, source SHA-256, and compile result;
 - `baselines`: the IDs of the baselines that entered, an empty list without
   `include_baselines`;
 - one result per entrant, strategies first and then baselines: matches played,
-  final bot runs, `total_payoff`, `mean_payoff`, and runs by outcome.
+  final bot runs, `total_payoff`, `mean_payoff`, and runs by outcome;
+- with `shared_seeds` only, `identical_play_groups`: lists of entrant IDs that
+  played in exactly the same way, or null when the tournament did not finish.
+  Two entrants belong together when swapping their IDs would change no run's
+  status, returned action, or simulate calls in `matches.jsonl`: against every
+  other entrant, in both directions, against each other, and against their own
+  copies with self-play. Failure text is not compared, because an exception's
+  text names the strategy's package unit. Only groups of two or more appear. A
+  difference proves that two entrants play differently; identical runs show
+  only that no difference appeared against these opponents and these random
+  values. More repetitions and `include_baselines` make the test stronger. Runs
+  that end near their time limit may still differ.
 
 A strategy's total adds up its payoff from every match, including matches
 against baselines when they entered; `matches.jsonl` lets an analysis leave
@@ -503,7 +535,8 @@ malformed response, play stops. The report then has status `error` and the
 match ID, and the command exits with code 2. Matches completed before the
 failure stay in `matches.jsonl`. Running the same configuration with the same
 seeds repeats every match, except timings and runs that finish close to their
-time limit.
+time limit. A tournament run with code from before the tournament seeds rule
+(below) can only be repeated with that code.
 
 The tournament has the same security limits as `baselines`: each run's heap is
 capped, but there is no CPU, filesystem, or network isolation, so run it in an
@@ -613,7 +646,10 @@ config =
 -- result <- runMatch tournamentSeeds config botA botB
 ```
 
-`MatchResult` contains the final actions and payoffs.
+`MatchResult` contains the final actions and payoffs. A tournament match,
+whose seeds come from its key rather than an ID, runs with `runMatchWith`,
+taking each position's setup from `tournamentRunSetup` and a
+`TournamentMatchConfig`.
 
 ## Seeds and match IDs
 
@@ -637,7 +673,7 @@ under memorable labels. Do not replace them with memorable phrases. Do not put
 real tournament seeds in this repository or normal result logs. Keep them
 secret until every match that uses them has finished.
 
-Use the following process:
+For numbered matches, as `runMatch` plays them, use the following process:
 
 1. Finish the submissions, settings, and match list. Give every actual run,
    including every repetition of a pairing, its own row.
@@ -646,12 +682,31 @@ Use the following process:
 4. Run each row with the same master seeds and that row's ID.
 5. Store the ID beside the returned `MatchResult`, without storing the secrets.
 
-The `tournament` command performs steps 3 to 5 itself. Its configuration file
-fixes the match list for step 1.
-
 The runner calculates the private per-match random values from the two masters
 and the ID. Using the same masters, ID, settings, and bots repeats the same
-match. Use this only when you intend to repeat an earlier run exactly.
+match. Use this only when you intend to repeat an earlier run exactly. The
+development suite and the `match` command number their matches this way, with
+the public development seeds.
+
+### Tournament seeds
+
+The `tournament` command does not derive seeds from match IDs. Each final bot
+run's two seeds come from the master seeds and the match's key: the two
+entrants' IDs and the repetition. The configuration fixes the match list, and
+the seeds file is generated as above.
+
+- With `shared_seeds` false, the HMAC message holds the two IDs in sorted
+  order, the repetition, and which of the two entrants acts, so every run gets
+  seeds of its own. Because the IDs are sorted, a run's seeds do not depend on
+  which entrant is player A.
+- With `shared_seeds` true, the message holds only the repetition, so every
+  run of that repetition gets the same seeds.
+
+The two rules and the numbered matches use different labels, so one seeds
+file never gives two of them the same seed. Using the same seeds file, entrant
+IDs, settings, and bots repeats a match exactly; renaming an entrant gives its
+matches new random values. `TournamentSeeds.deriveTournamentStopSeed`
+documents the exact bytes.
 
 ## Current security boundary
 

@@ -7,8 +7,11 @@
 -- them), and plays the fixed round-robin match list one match at a time. Each
 -- final bot run happens in its own child process with its own time limit, so
 -- a crash or timeout belongs to one run, and the other run of the match still
--- produces its action. The @match@ command ("SubmissionMatch") plays its two
--- strategies with the same compilation, runner, and match functions.
+-- produces its action. A match's seeds come from its entrants' IDs and its
+-- repetition, or with shared seeds from its repetition alone, never from its
+-- place in the list. The @match@ command ("SubmissionMatch") plays its two
+-- strategies with the same compilation, runner, and match functions, but
+-- numbers its matches for their seeds, as the development suite does.
 module SubmissionTournament
   ( TournamentReport
   , encodeTournamentReport
@@ -18,11 +21,13 @@ module SubmissionTournament
     -- * Shared with the match command
   , InfrastructureFailure
   , MatchRecord (..)
+  , RunSetups
   , StrategyCompilation (..)
   , TournamentStatus (..)
   , buildTournamentRunner
   , compilationFailureStatus
   , compileStrategy
+  , numberedRunSetups
   , playMatch
   , runStatusText
   ) where
@@ -37,7 +42,7 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.ByteString.Lazy (ByteString)
 import qualified Data.ByteString.Lazy as LBS
 import qualified Data.ByteString.Lazy.Char8 as LBS8
-import Data.Char (isControl)
+import Data.Char (isControl, isHexDigit)
 import Data.List (stripPrefix)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -50,8 +55,12 @@ import Match
   , FinalRunSetup
   , MatchConfig (..)
   , MatchId (..)
+  , MatchKey (..)
+  , TournamentMatchConfig (..)
+  , TournamentSeeding (IndependentSeeds, SharedSeeds)
   , TournamentSeeds
   , finalRunSetup
+  , tournamentRunSetup
   )
 import SubmissionValidation
   ( CapturedOutput (..)
@@ -65,6 +74,7 @@ import SubmissionValidation
   , classifyCompilation
   , compilerDiagnostics
   , discoverBuildToolchain
+  , findProjectRoot
   , heapExhaustedExitCode
   , runCapturedProcess
   , runCapturedProcessWithInput
@@ -78,6 +88,7 @@ import System.Directory
   ( createDirectory
   , doesFileExist
   , doesPathExist
+  , findExecutable
   , removeFile
   )
 import System.Exit (ExitCode (..))
@@ -91,6 +102,7 @@ import Tournament
   , RunFailure (..)
   , RunOutcome (..)
   , StrategySummary (..)
+  , identicalPlayGroups
   , planTournament
   , scoredAction
   , scoredPayoffs
@@ -125,11 +137,22 @@ data TournamentReport = TournamentReport
     reportMatches :: !(Maybe [MatchRecord])
   , reportDiagnostics :: [String]
   , reportFailure :: !(Maybe FailureContext)
+  , -- | The code that ran the tournament, when git could say.
+    reportCodeVersion :: !(Maybe CodeVersion)
   }
 
 data FailureContext = FailureContext
   { failurePhase :: String
   , failureMatchId :: Maybe MatchId
+  }
+
+-- | The git commit of the repository whose build ran the tournament, and
+-- whether its tracked files differed from that commit. Until the randomness
+-- rules are settled they change without a new 'randomnessFormatVersion', so
+-- the commit is what identifies the rules a summary was produced under.
+data CodeVersion = CodeVersion
+  { versionCommit :: String
+  , versionUncommittedChanges :: Bool
   }
 
 data StrategyCompilation = StrategyCompilation
@@ -162,31 +185,70 @@ buildTimeoutSeconds = 30
 -- also written there as @summary.json@; the caller prints it either way.
 runTournament :: FilePath -> FilePath -> FilePath -> IO TournamentReport
 runTournament configPath seedsPath outputDirectory = do
+  codeVersion <- readCodeVersion
+  let withCodeVersion report = report {reportCodeVersion = codeVersion}
   configResult <- readTournamentConfig configPath
   case configResult of
-    Left message -> pure (tournamentErrorReport "configuration" [message])
+    Left message -> pure (withCodeVersion (tournamentErrorReport "configuration" [message]))
     Right config -> do
       seedsResult <- readTournamentSeeds seedsPath
       case seedsResult of
-        Left message -> pure (configuredErrorReport config "seeds" [message])
+        Left message -> pure (withCodeVersion (configuredErrorReport config "seeds" [message]))
         Right seeds -> do
           outputResult <- createOutputDirectory outputDirectory
           case outputResult of
-            Left message -> pure (configuredErrorReport config "output" [message])
+            Left message -> pure (withCodeVersion (configuredErrorReport config "output" [message]))
             Right () -> do
               outcome <- try (runConfiguredTournament config seeds outputDirectory)
               let report =
-                    case outcome of
-                      Right completedReport -> completedReport
-                      Left exception ->
-                        configuredErrorReport
-                          config
-                          "infrastructure"
-                          [ "tournament failed: "
-                              ++ displayException (exception :: SomeException)
-                          ]
+                    withCodeVersion $
+                      case outcome of
+                        Right completedReport -> completedReport
+                        Left exception ->
+                          configuredErrorReport
+                            config
+                            "infrastructure"
+                            [ "tournament failed: "
+                                ++ displayException (exception :: SomeException)
+                            ]
               LBS.writeFile (outputDirectory </> "summary.json") (encodeTournamentReport report)
               pure report
+
+-- | Ask git for the commit of the repository that this build of osgt belongs
+-- to ('findProjectRoot') and whether its tracked files have changes. Untracked
+-- files, such as tournament outputs, do not count. Any failure, including a
+-- missing git or a copy without its repository, gives 'Nothing': the summary
+-- then says the version is unknown, and the tournament runs as usual.
+readCodeVersion :: IO (Maybe CodeVersion)
+readCodeVersion = do
+  outcome <- try askGit
+  pure (either ignoreFailure id outcome)
+  where
+    ignoreFailure :: SomeException -> Maybe CodeVersion
+    ignoreFailure _ = Nothing
+    askGit = do
+      root <- findProjectRoot
+      found <- findExecutable "git"
+      case found of
+        Nothing -> pure Nothing
+        Just git -> do
+          environment <- sanitizedEnvironment
+          let runGit arguments =
+                runCapturedProcess buildTimeoutSeconds root environment git (["-C", root] ++ arguments)
+          commitResult <- runGit ["rev-parse", "--verify", "HEAD"]
+          statusResult <- runGit ["status", "--porcelain", "--untracked-files=no"]
+          pure $
+            case (commitResult, statusResult) of
+              (ProcessCompleted ExitSuccess commitOutput _, ProcessCompleted ExitSuccess statusOutput _)
+                | [commit] <- lines (decodeLenient (capturedBytes commitOutput))
+                , length commit == 40
+                , all isHexDigit commit ->
+                    Just
+                      CodeVersion
+                        { versionCommit = commit
+                        , versionUncommittedChanges = not (BS.null (capturedBytes statusOutput))
+                        }
+              _ -> Nothing
 
 -- | Create a new, empty output directory. An existing path is refused, so a
 -- run never mixes its files with those of an earlier run.
@@ -659,7 +721,8 @@ playMatches config seeds outputDirectory executable plannedMatches =
         play completed ((position, planned) : rest) = do
           hPutStrLn stderr $
             "Playing match " ++ show (position :: Int) ++ " of " ++ show matchCount
-          outcome <- playMatch config seeds environment executable planned
+          outcome <-
+            playMatch config (tournamentRunSetups config seeds) environment executable planned
           case outcome of
             Left diagnostics ->
               pure (reverse completed, Just (plannedMatchId planned, diagnostics))
@@ -672,30 +735,64 @@ playMatches config seeds outputDirectory executable plannedMatches =
     entrantIds = configEntrantIds config
     matchCount = length plannedMatches
 
--- | Play one match: derive both runs' stop and bot seeds here, in the parent,
--- then perform the two final bot runs in separate child processes.
+-- | How a command derives the setup, seeds included, of each final bot run of
+-- a planned match. The parent derives them and sends each child only its own.
+type RunSetups = PlannedMatch -> BotPosition -> FinalRunSetup
+
+-- | The tournament's rule: a match's seeds come from its entrants' IDs and
+-- its repetition ('Match.tournamentRunSetup'), or with shared seeds from its
+-- repetition alone, so they do not depend on the match's ID or its place in
+-- the list.
+tournamentRunSetups :: TournamentConfig -> TournamentSeeds -> RunSetups
+tournamentRunSetups config seeds planned =
+  tournamentRunSetup
+    seeds
+    TournamentMatchConfig
+      { tournamentMatchKey =
+          MatchKey
+            { matchKeyEntrantA = entrantIdAt entrantIds (plannedStrategyA planned)
+            , matchKeyEntrantB = entrantIdAt entrantIds (plannedStrategyB planned)
+            , matchKeyRepetition = plannedRepetition planned
+            }
+      , tournamentMatchSeeding =
+          if configSharedSeeds config then SharedSeeds else IndependentSeeds
+      , tournamentMatchStopProbability = configStopProbability config
+      , tournamentMatchSimulateCallLimit = configSimulateCallLimit config
+      }
+  where
+    entrantIds = configEntrantIds config
+
+-- | The rule of numbered matches, which the match command shares with the
+-- development suite: a match's seeds come from its match ID and the position
+-- ('Match.finalRunSetup').
+numberedRunSetups :: TournamentConfig -> TournamentSeeds -> RunSetups
+numberedRunSetups config seeds planned =
+  finalRunSetup
+    seeds
+    MatchConfig
+      { matchId = plannedMatchId planned
+      , matchSimulationDepthStopProbability = configStopProbability config
+      , matchSimulateCallLimit = configSimulateCallLimit config
+      }
+
+-- | Play one match: take both runs' setups from @runSetups@, here in the
+-- parent, then perform the two final bot runs in separate child processes.
 playMatch
   :: TournamentConfig
-  -> TournamentSeeds
+  -> RunSetups
   -> [(String, String)]
   -> FilePath
   -> PlannedMatch
   -> IO (Either InfrastructureFailure MatchRecord)
-playMatch config seeds environment executable planned = do
-  let matchConfig =
-        MatchConfig
-          { matchId = plannedMatchId planned
-          , matchSimulationDepthStopProbability = configStopProbability config
-          , matchSimulateCallLimit = configSimulateCallLimit config
-          }
-      runFor acting opponent position =
+playMatch config runSetups environment executable planned = do
+  let runFor acting opponent position =
         runFinalBotProcess
           (configRunTimeoutSeconds config)
           environment
           executable
           acting
           opponent
-          (finalRunSetup seeds matchConfig position)
+          (runSetups planned position)
   runA <- runFor (plannedStrategyA planned) (plannedStrategyB planned) BotA
   case runA of
     Left diagnostics -> pure (Left diagnostics)
@@ -814,6 +911,7 @@ configuredReport config =
     , reportMatches = Nothing
     , reportDiagnostics = []
     , reportFailure = Nothing
+    , reportCodeVersion = Nothing
     }
 
 configuredErrorReport :: TournamentConfig -> String -> [String] -> TournamentReport
@@ -833,6 +931,7 @@ tournamentErrorReport phase diagnostics =
     , reportMatches = Nothing
     , reportDiagnostics = diagnostics
     , reportFailure = Just (FailureContext phase Nothing)
+    , reportCodeVersion = Nothing
     }
 
 encodeTournamentReport :: TournamentReport -> ByteString
@@ -849,17 +948,19 @@ tournamentExitCode report =
     TournamentError -> ExitFailure 2
 
 instance ToJSON TournamentReport where
-  toJSON TournamentReport {reportStatus, reportConfig, reportCompilations, reportMatches, reportDiagnostics, reportFailure} =
+  toJSON TournamentReport {reportStatus, reportConfig, reportCompilations, reportMatches, reportDiagnostics, reportFailure, reportCodeVersion} =
     object
       ( [ "status" .= statusText reportStatus
         , "compiler" .= ("ghc-" ++ showVersion checkerCompilerVersion)
         , "randomness_format_version" .= randomnessFormatVersion
+        , "code_version" .= fmap codeVersionValue reportCodeVersion
         ]
           ++ maybe [] configuredFields reportConfig
           ++ [ "completed_matches" .= maybe 0 length reportMatches
              , "strategies" .= map compilationValue reportCompilations
              ]
           ++ resultsField
+          ++ identicalPlayField
           ++ ["diagnostics" .= reportDiagnostics]
           ++ maybe [] (\failure -> ["failure" .= failureValue failure]) reportFailure
       )
@@ -875,6 +976,38 @@ instance ToJSON TournamentReport where
           (Just config, Just records) ->
             ["results" .= resultsValue (configEntrantIds config) records]
           _ -> []
+      -- Only shared seeds make identical play visible, and only a complete
+      -- tournament shows every run that the grouping compares.
+      identicalPlayField =
+        case reportConfig of
+          Just config
+            | configSharedSeeds config ->
+                [ "identical_play_groups"
+                    .= case (reportStatus, reportMatches) of
+                      (TournamentOk, Just records) ->
+                        toJSON (identicalPlayGroupIds (configEntrantIds config) records)
+                      _ -> Null
+                ]
+          _ -> []
+
+codeVersionValue :: CodeVersion -> Value
+codeVersionValue CodeVersion {versionCommit, versionUncommittedChanges} =
+  object
+    [ "git_commit" .= versionCommit
+    , "uncommitted_changes" .= versionUncommittedChanges
+    ]
+
+-- | The groups of 'Tournament.identicalPlayGroups', by entrant ID.
+identicalPlayGroupIds :: [String] -> [MatchRecord] -> [[String]]
+identicalPlayGroupIds entrantIds records =
+  map
+    (map (entrantIdAt entrantIds))
+    ( identicalPlayGroups
+        (length entrantIds)
+        [ (recordMatch record, recordSimulateCallsA record, recordSimulateCallsB record)
+        | record <- records
+        ]
+    )
 
 settingsValue :: TournamentConfig -> Value
 settingsValue config =
@@ -884,6 +1017,7 @@ settingsValue config =
     , "simulate_call_limit" .= configSimulateCallLimit config
     , "include_self_play" .= configIncludeSelfPlay config
     , "include_baselines" .= configIncludeBaselines config
+    , "shared_seeds" .= configSharedSeeds config
     , "run_timeout_seconds" .= configRunTimeoutSeconds config
     , "run_memory_limit_megabytes" .= configRunMemoryLimitMegabytes config
     , "failed_run_scored_as" .= ("defect" :: String)

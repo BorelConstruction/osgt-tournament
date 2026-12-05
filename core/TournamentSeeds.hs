@@ -18,6 +18,10 @@ module TournamentSeeds
   , parseBotSeedHex
   , renderBotSeedHex
   , botSeedBytes
+  , MatchKey (..)
+  , TournamentSeeding (..)
+  , deriveTournamentStopSeed
+  , deriveTournamentBotSeed
   , randomnessFormatVersion
   ) where
 
@@ -27,7 +31,9 @@ import qualified Data.ByteArray as ByteArray
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import qualified Data.ByteString as ByteString
 import Data.ByteString (ByteString)
+import qualified Data.ByteString.Builder as Builder
 import qualified Data.ByteString.Char8 as Char8
+import qualified Data.ByteString.Lazy as LazyByteString
 import Data.Word (Word64, Word8)
 
 -- This module hides these constructors. Callers must use the parsing
@@ -49,9 +55,12 @@ data TournamentSeeds = TournamentSeeds
   }
   deriving (Eq)
 
--- | A public number that identifies one match. Tournament setup code must give
--- every new match a different number. Using the same number and the same
--- tournament seeds again produces the same random choices.
+-- | A public number that identifies one match. The development suite and the
+-- match command derive each match's seeds from it ('deriveStopSeed'), so they
+-- must give every new match a different number; using the same number and the
+-- same master seeds again produces the same random choices. The tournament
+-- also numbers its matches, but only to name them in its logs: it derives
+-- their seeds from a 'MatchKey' instead.
 newtype MatchId = MatchId Word64
   deriving (Eq, Ord, Show)
 
@@ -119,20 +128,114 @@ renderBotSeedHex (BotSeed bytes) = renderHex bytes
 botSeedBytes :: BotSeed -> ByteString
 botSeedBytes (BotSeed bytes) = bytes
 
+-- | Identifies one tournament match by what it is, not by its place in the
+-- match list: the IDs of its two entrants, as the configuration names them,
+-- and its repetition. Player A's entrant comes first, but the derivation sorts
+-- the two IDs ('deriveTournamentStopSeed'), so a match keeps its random values
+-- when the configuration lists its entrants in another order or gains
+-- entrants.
+data MatchKey = MatchKey
+  { matchKeyEntrantA :: !String
+  , matchKeyEntrantB :: !String
+  , matchKeyRepetition :: !Int
+  }
+  deriving (Eq, Show)
+
+-- | How the final bot runs of a tournament get their seeds.
+data TournamentSeeding
+  = -- | Each run gets seeds of its own, derived from its match's key and from
+    -- which of the two entrants acts. Different matches, and the two runs of
+    -- one match, draw independent values.
+    IndependentSeeds
+  | -- | Every run of one repetition gets the same seeds, whatever its pair or
+    -- position. Entrants that play in exactly the same way then produce
+    -- identical results. The two runs of a match draw the same values,
+    -- however, so the scores are not those of a tournament with independent
+    -- seeds.
+    SharedSeeds
+  deriving (Eq, Show)
+
+-- | Calculate the secret seed of the stop decisions of the final bot run in
+-- the given position of a tournament match.
+--
+-- With independent seeds, the HMAC message is the label, then the two entrant
+-- IDs in sorted order, each as its UTF-8 length in eight big-endian bytes
+-- followed by its UTF-8 bytes, then the repetition as eight big-endian bytes,
+-- and last one byte: 0 when the run's acting entrant has the first of the
+-- sorted IDs and 1 otherwise. In a match against its own copy, player A counts
+-- as the first. With shared seeds, the message is the label followed by the
+-- repetition alone, so the entrants and the position do not matter.
+deriveTournamentStopSeed
+  :: TournamentSeeding -> DepthMasterSeed -> MatchKey -> BotPosition -> StopSeed
+deriveTournamentStopSeed seeding (DepthMasterSeed master) key position =
+  StopSeed
+    (hmacSha256 master (tournamentMessage seeding (tournamentStopLabel seeding) key position))
+
+-- | Calculate the secret seed of the random values given to the bot in the
+-- given position of a tournament match. The message is built as for
+-- 'deriveTournamentStopSeed', under the bot labels.
+deriveTournamentBotSeed
+  :: TournamentSeeding -> BotMasterSeed -> MatchKey -> BotPosition -> BotSeed
+deriveTournamentBotSeed seeding (BotMasterSeed master) key position =
+  BotSeed
+    (hmacSha256 master (tournamentMessage seeding (tournamentBotLabel seeding) key position))
+
+tournamentMessage :: TournamentSeeding -> ByteString -> MatchKey -> BotPosition -> ByteString
+tournamentMessage seeding label key position =
+  LazyByteString.toStrict . Builder.toLazyByteString $
+    case seeding of
+      SharedSeeds -> Builder.byteString label <> repetition
+      IndependentSeeds ->
+        Builder.byteString label
+          <> entrantField first
+          <> entrantField second
+          <> repetition
+          <> Builder.word8 (if actingIsFirst then 0 else 1)
+  where
+    entrantA = matchKeyEntrantA key
+    entrantB = matchKeyEntrantB key
+    (first, second)
+      | entrantA <= entrantB = (entrantA, entrantB)
+      | otherwise = (entrantB, entrantA)
+    -- When the IDs are equal, A is the first and B the second.
+    actingIsFirst =
+      case position of
+        BotA -> entrantA <= entrantB
+        BotB -> entrantB < entrantA
+    repetition = Builder.word64BE (fromIntegral (matchKeyRepetition key))
+    entrantField identifier =
+      let bytes = LazyByteString.toStrict (Builder.toLazyByteString (Builder.stringUtf8 identifier))
+       in Builder.word64BE (fromIntegral (ByteString.length bytes)) <> Builder.byteString bytes
+
+-- | The tournament's labels differ from the numbered matches' labels, and the
+-- shared labels from the independent ones, so no two rules ever derive the
+-- same seed from one pair of master seeds.
+tournamentStopLabel :: TournamentSeeding -> ByteString
+tournamentStopLabel IndependentSeeds = Char8.pack "osgt/tournament-stop/v1"
+tournamentStopLabel SharedSeeds = Char8.pack "osgt/shared-stop/v1"
+
+tournamentBotLabel :: TournamentSeeding -> ByteString
+tournamentBotLabel IndependentSeeds = Char8.pack "osgt/tournament-bot/v1"
+tournamentBotLabel SharedSeeds = Char8.pack "osgt/shared-bot/v1"
+
 derive :: ByteString -> ByteString -> MatchId -> ByteString
 derive master label (MatchId identifier) =
-  ByteArray.convert
-    (hmac master (label <> encodeWord64BigEndian identifier) :: HMAC SHA256)
+  hmacSha256 master (label <> encodeWord64BigEndian identifier)
+
+hmacSha256 :: ByteString -> ByteString -> ByteString
+hmacSha256 key message = ByteArray.convert (hmac key message :: HMAC SHA256)
 
 -- | Names the randomness rules in force: the derivation labels and byte rules
--- below, the stop and bot generators, the rule that every simulate call takes
--- its run's next stop decision, and the rule that simulations share their
--- caller's random values. Results are comparable only between runs that use
--- the same rules. While the design is still changing, a rule change keeps this
--- value and the git commit identifies the rules; once the design is settled,
--- any rule change must also change this value (design specification, Sections
--- 17.2 and 17.5). Version 2 replaced version 1's single geometric depth per
--- match with a stop decision at every simulate call.
+-- in this module, for numbered matches and for tournament matches with
+-- independent or shared seeds, the stop and bot generators, the rule that
+-- every simulate call takes its run's next stop decision, and the rule that
+-- simulations share their caller's random values. Results are comparable only
+-- between runs that use the same rules. While the design is still changing, a
+-- rule change keeps this value and the git commit identifies the rules (the
+-- tournament summary records it); once the design is settled, any rule change
+-- must also change this value (design specification, Sections 17.2 and 17.5).
+-- Version 2 replaced version 1's single geometric depth per match with a stop
+-- decision at every simulate call.
 randomnessFormatVersion :: String
 randomnessFormatVersion = "v2"
 

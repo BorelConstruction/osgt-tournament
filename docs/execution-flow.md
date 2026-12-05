@@ -172,7 +172,7 @@ takes the run's next stop decision: with probability `1/5` it returns
 `Nothing`, and otherwise it runs the target bot, which shares the caller's
 count, stop decisions, and random stream. Simulated actions do not receive
 payoffs
-([`Match.hs`](../core/Match.hs#L86-L190),
+([`Match.hs`](../core/Match.hs#L95-L243),
 [`Simulation.hs`](../core/Simulation.hs#L22-L114),
 [`Game.hs`](../core/Game.hs#L10-L15)).
 
@@ -205,7 +205,7 @@ renamed to the semantic roles "submission" and "baseline".
 The runner's two `runFinalBot` calls each produce a `FinalRunResult` (an
 action and a simulate-call count); they have gameplay values but no baseline
 name, repetition, or match ID
-([`Match.hs`](../core/Match.hs#L146-L152)). `DevelopmentMatch` supplies those
+([`Match.hs`](../core/Match.hs#L199-L205)). `DevelopmentMatch` supplies those
 planned identifiers. The parent-side report types are defined together in
 [`SubmissionBenchmarks.hs`](../validator/SubmissionBenchmarks.hs#L61-L150):
 

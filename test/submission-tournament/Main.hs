@@ -11,7 +11,7 @@ import Control.Exception
   )
 import Control.Monad (forM_, unless, when)
 import Data.Aeson
-  ( Value (Array, Null, Object, String)
+  ( Value (Array, Bool, Null, Object, String)
   , eitherDecodeStrict'
   , encode
   , object
@@ -41,10 +41,14 @@ import Match
   , FinalRunSetup (..)
   , MatchConfig (..)
   , MatchId (..)
+  , MatchKey (..)
+  , TournamentMatchConfig (..)
+  , TournamentSeeding (IndependentSeeds, SharedSeeds)
   , TournamentSeeds (..)
   , finalRunSetup
   , parseBotMasterSeedHex
   , parseDepthMasterSeedHex
+  , tournamentRunSetup
   )
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -78,6 +82,7 @@ data CommandResult = CommandResult
 -- | One line of matches.jsonl, minus fields that need no checking.
 data MatchRow = MatchRow
   { rowMatchId :: Int
+  , rowRepetition :: Int
   , rowStrategyA :: Text
   , rowStrategyB :: Text
   , rowStatusA :: Text
@@ -122,6 +127,8 @@ runAllTests = do
     testRoundRobin context
   runNamed "adds the development baselines after the strategies" $
     testBaselines context
+  runNamed "with shared seeds, groups entrants that play in exactly the same way" $
+    testSharedSeeds context
   runNamed "times out a non-terminating run without stopping the match" $
     testTimeout context
   runNamed "ends a run over the simulate-call limit and scores it as defection" $
@@ -151,28 +158,36 @@ roundRobinStrategies =
   , ("raise-error", "raise-error.hs")
   ]
 
+-- | Three repetitions, because under the test seeds the fair fixture's run
+-- against defect stops at its first call only in the third (see
+-- 'stopProbabilityText').
 testRoundRobin :: TestContext -> IO ()
 testRoundRobin context =
   withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
-    configPath <- writeConfig directory "config.json" 2 True 5 roundRobinStrategies
+    configPath <- writeConfig directory "config.json" 3 True 5 roundRobinStrategies
     seedsPath <- writeSeeds directory
     let outputDirectory = directory </> "first run"
     result <- runTournament context configPath seedsPath outputDirectory
     assertEqual "round-robin exit code" ExitSuccess (commandExitCode result)
     report <- requireObject "report" (commandReport result)
     assertField "status" "status" (String "ok") report
-    assertField "planned matches" "planned_matches" (toNumber 20) report
-    assertField "completed matches" "completed_matches" (toNumber 20) report
+    assertField "planned matches" "planned_matches" (toNumber 30) report
+    assertField "completed matches" "completed_matches" (toNumber 30) report
     summaryBytes <- BS.readFile (outputDirectory </> "summary.json")
     summary <- decodeValue "summary.json" summaryBytes
     assertEqual "summary.json repeats the printed report" (commandReport result) summary
 
+    settings <- requireField "settings" report >>= requireObject "settings"
+    assertField "shared_seeds setting" "shared_seeds" (toJSON False) settings
+    assertTrue "no grouping without shared seeds" (Map.notMember "identical_play_groups" report)
+    checkCodeVersion report
+
     plannedLines <- readJsonLines (outputDirectory </> "match-list.jsonl")
-    assertEqual "match list length" 20 (length plannedLines)
+    assertEqual "match list length" 30 (length plannedLines)
     rows <- readMatchRows outputDirectory
-    assertEqual "match IDs" [1 .. 20] (map rowMatchId rows)
+    assertEqual "match IDs" [1 .. 30] (map rowMatchId rows)
     forM_ rows checkRowConsistency
-    forM_ rows checkFixtureBehavior
+    forM_ rows (checkFixtureBehavior IndependentSeeds id)
     let fairOutcomes = concatMap fairRuns rows
     assertTrue
       "some fair run against defect cooperates because its call stopped"
@@ -193,8 +208,8 @@ testRoundRobin context =
         case identifierValue of
           String text -> pure text
           _ -> failTest "strategy result id was not a string"
-      assertField (Text.unpack identifier ++ " matches") "matches" (toNumber 8) result'
-      assertField (Text.unpack identifier ++ " runs") "runs" (toNumber 10) result'
+      assertField (Text.unpack identifier ++ " matches") "matches" (toNumber 12) result'
+      assertField (Text.unpack identifier ++ " runs") "runs" (toNumber 15) result'
       assertField
         (Text.unpack identifier ++ " total payoff")
         "total_payoff"
@@ -220,10 +235,29 @@ testRoundRobin context =
       (map withoutRuntime rows)
       (map withoutRuntime repeatedRows)
 
+    -- A match's seeds come from its entrants' IDs and its repetition, so
+    -- listing the strategies in reverse renumbers the matches and swaps
+    -- positions but changes no run.
+    reversedConfig <-
+      writeConfig directory "reversed.json" 3 True 5 (reverse roundRobinStrategies)
+    reversed <- runTournament context reversedConfig seedsPath (directory </> "reversed run")
+    assertEqual "reversed exit code" ExitSuccess (commandExitCode reversed)
+    reversedRows <- readMatchRows (directory </> "reversed run")
+    assertTrue
+      "the reversed configuration puts some pair the other way round"
+      ( any
+          (\row -> (rowStrategyA row, rowStrategyB row) == ("defect", "cooperate"))
+          reversedRows
+      )
+    assertEqual
+      "listing the strategies in another order changes no run"
+      (runsByEntrants rows)
+      (runsByEntrants reversedRows)
+
 -- | With @include_baselines@, the seven development baselines enter after the
--- strategies. The strategies' own matches keep their IDs and therefore their
--- seeds, so they repeat the tournament without baselines exactly; every match
--- that involves a baseline follows.
+-- strategies. The strategies' own matches come first with the same IDs, and
+-- their entrants' IDs give them the same seeds, so they repeat the tournament
+-- without baselines exactly; every match that involves a baseline follows.
 testBaselines :: TestContext -> IO ()
 testBaselines context =
   withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
@@ -292,6 +326,58 @@ testBaselines context =
       | otherwise = pure ()
     label row entrant = "match " ++ show (rowMatchId row) ++ " " ++ Text.unpack entrant
 
+-- | With @shared_seeds@, every run of a repetition gets the same seeds. The
+-- fair fixture, listed twice under different IDs, then plays exactly like
+-- itself, so the summary groups the two IDs, and no other entrant joins them.
+-- Each fair run's first stop follows the repetition's shared seed, whatever
+-- the opponent or position. Without shared seeds the summary has no groups.
+testSharedSeeds :: TestContext -> IO ()
+testSharedSeeds context =
+  withSystemTempDirectory "osgt-tournament-test" $ \directory -> do
+    let strategies =
+          [ ("fair", "fair.hs")
+          , ("cooperate", "cooperate.hs")
+          , ("fair-copy", "fair.hs")
+          , ("defect", "defect.hs")
+          ]
+    seedsPath <- writeSeeds directory
+    sharedConfig <- writeConfigWith False True directory "shared.json" 3 False 5 strategies
+    result <- runTournament context sharedConfig seedsPath (directory </> "shared")
+    assertEqual "shared seeds exit code" ExitSuccess (commandExitCode result)
+    report <- requireObject "report" (commandReport result)
+    settings <- requireField "settings" report >>= requireObject "settings"
+    assertField "shared_seeds setting" "shared_seeds" (toJSON True) settings
+    assertField
+      "the two copies form the only group"
+      "identical_play_groups"
+      (toJSON [["fair", "fair-copy" :: Text]])
+      report
+    rows <- readMatchRows (directory </> "shared")
+    assertEqual "matches" 18 (length rows)
+    forM_ rows $ \row -> do
+      checkRowConsistency row
+      checkFixtureBehavior SharedSeeds fixtureOf row
+    let copiesAgainstEachOther =
+          [row | row <- rows, (rowStrategyA row, rowStrategyB row) == ("fair", "fair-copy")]
+    assertEqual "the copies played three times" 3 (length copiesAgainstEachOther)
+    forM_ copiesAgainstEachOther $ \row ->
+      assertEqual
+        ("match " ++ show (rowMatchId row) ++ ": both copies' runs")
+        (rowStatusA row, rowActionA row, rowSimulateCallsA row)
+        (rowStatusB row, rowActionB row, rowSimulateCallsB row)
+
+    independentConfig <-
+      writeConfigWith False False directory "independent.json" 3 False 5 strategies
+    independent <- runTournament context independentConfig seedsPath (directory </> "independent")
+    assertEqual "independent seeds exit code" ExitSuccess (commandExitCode independent)
+    independentReport <- requireObject "independent report" (commandReport independent)
+    assertTrue
+      "no groups without shared seeds"
+      (Map.notMember "identical_play_groups" independentReport)
+  where
+    fixtureOf "fair-copy" = "fair"
+    fixtureOf identifier = identifier
+
 -- | The development baselines' tournament IDs, in their runner order.
 baselineIds :: [Text]
 baselineIds =
@@ -350,17 +436,18 @@ checkRowConsistency row = do
 -- | The fixtures' known behavior. The fair bot makes one simulate call. When
 -- that call stops, the bot cooperates; otherwise its run fails exactly when it
 -- reaches the failing bot through the simulation. The expected stop is
--- computed from the seeds file, so the check also confirms that the parent
--- sends each child its own run's stop seed.
-checkFixtureBehavior :: MatchRow -> IO ()
-checkFixtureBehavior row = do
+-- computed from the seeds file under the given seeding rule, so the check also
+-- confirms that the parent sends each child its own run's stop seed.
+-- @fixtureOf@ names the fixture behind each entrant ID.
+checkFixtureBehavior :: TournamentSeeding -> (Text -> Text) -> MatchRow -> IO ()
+checkFixtureBehavior seeding fixtureOf row = do
   checkSide BotA (rowStrategyA row) (rowStrategyB row) (rowStatusA row) (rowActionA row) (rowSimulateCallsA row) (rowDetailA row)
   checkSide BotB (rowStrategyB row) (rowStrategyA row) (rowStatusB row) (rowActionB row) (rowSimulateCallsB row) (rowDetailB row)
   where
     label strategy = "match " ++ show (rowMatchId row) ++ " " ++ Text.unpack strategy
     expectRun strategy expected actual = assertEqual (label strategy) expected actual
     checkSide position strategy opponent status action calls detail =
-      case strategy of
+      case fixtureOf strategy of
         "cooperate" -> expectRun strategy ("ok", Just "cooperate", Just 0) (status, action, calls)
         "defect" -> expectRun strategy ("ok", Just "defect", Just 0) (status, action, calls)
         "raise-error" -> do
@@ -369,13 +456,52 @@ checkFixtureBehavior row = do
             (label strategy ++ " records the exception text")
             (maybe False ("deliberate failure second line" `Text.isInfixOf`) detail)
         "fair"
-          | firstCallStops (rowMatchId row) position ->
+          | firstCallStops seeding row position ->
               expectRun strategy ("ok", Just "cooperate", Just 1) (status, action, calls)
-          | opponent == "raise-error" -> expectRun strategy ("error", Nothing) (status, action)
-          | opponent == "defect" ->
+          | fixtureOf opponent == "raise-error" -> expectRun strategy ("error", Nothing) (status, action)
+          | fixtureOf opponent == "defect" ->
               expectRun strategy ("ok", Just "defect", Just 1) (status, action, calls)
           | otherwise -> expectRun strategy ("ok", Just "cooperate") (status, action)
         _ -> failTest ("unexpected strategy " ++ Text.unpack strategy)
+
+-- | Each run in a set of rows, keyed by its acting entrant, its opponent, and
+-- its repetition, with its status, returned action, and simulate calls. The
+-- two runs of a match against its own copy share a key and keep their
+-- position order. Failure text is left out: an exception's text names the
+-- package unit of the strategy that raised it, which follows the
+-- configuration's order.
+runsByEntrants :: [MatchRow] -> Map.Map (Text, Text, Int) [(Text, Maybe Text, Maybe Int)]
+runsByEntrants rows =
+  Map.fromListWith
+    (flip (++))
+    ( concat
+        [ [ ((rowStrategyA row, rowStrategyB row, rowRepetition row), [(rowStatusA row, rowActionA row, rowSimulateCallsA row)])
+          , ((rowStrategyB row, rowStrategyA row, rowRepetition row), [(rowStatusB row, rowActionB row, rowSimulateCallsB row)])
+          ]
+        | row <- rows
+        ]
+    )
+
+-- | The summary names the code that ran: a 40-digit commit and whether
+-- tracked files had changes, or null when git could not say.
+checkCodeVersion :: Map.Map Text Value -> IO ()
+checkCodeVersion report = do
+  value <- requireField "code_version" report
+  case value of
+    Null -> pure ()
+    _ -> do
+      version <- requireObject "code_version" value
+      commit <- requireField "git_commit" version
+      case commit of
+        String text ->
+          assertTrue
+            "the commit is 40 hexadecimal digits"
+            (Text.length text == 40 && Text.all (`elem` ("0123456789abcdef" :: String)) text)
+        _ -> failTest "git_commit was not a string"
+      changes <- requireField "uncommitted_changes" version
+      case changes of
+        Bool _ -> pure ()
+        _ -> failTest "uncommitted_changes was not a boolean"
 
 -- | Each run of the fair fixture in a row: its opponent, status, and action.
 fairRuns :: MatchRow -> [(Text, Text, Maybe Text)]
@@ -564,6 +690,14 @@ testInvalidInputs context =
     expectFailure "missing include_baselines" "configuration" =<<
       runTournament context missingBaselines seedsPath (directory </> "out-no-baselines-field")
 
+    missingSharedSeeds <-
+      writeRawConfig
+        directory
+        "no-shared-seeds-field.json"
+        (withoutField "shared_seeds" (baseConfig [("repetitions_per_pair", toNumber 1)]))
+    expectFailure "missing shared_seeds" "configuration" =<<
+      runTournament context missingSharedSeeds seedsPath (directory </> "out-no-shared-seeds-field")
+
     reservedId <- writeConfig directory "reserved.json" 1 True 5 [("baseline-fair", "cooperate.hs")]
     expectFailure "a strategy ID that claims a baseline's prefix" "configuration" =<<
       runTournament context reservedId seedsPath (directory </> "out-reserved")
@@ -606,6 +740,9 @@ testInvalidInputs context =
                ]
             ++ [ "include_baselines" .= False
                | "include_baselines" `notElem` map fst overrides
+               ]
+            ++ [ "shared_seeds" .= False
+               | "shared_seeds" `notElem` map fst overrides
                ]
             ++ [ "run_timeout_seconds" .= (5 :: Int)
                | "run_timeout_seconds" `notElem` map fst overrides
@@ -893,14 +1030,20 @@ runOsgt context arguments = do
       }
 
 -- | Write a configuration whose strategy paths point at the fixtures, without
--- the development baselines.
+-- the development baselines and with independent seeds.
 writeConfig :: FilePath -> FilePath -> Int -> Bool -> Int -> [(Text, FilePath)] -> IO FilePath
-writeConfig = writeConfigWithBaselines False
+writeConfig = writeConfigWith False False
 
 -- | 'writeConfig', with or without the development baselines.
 writeConfigWithBaselines
   :: Bool -> FilePath -> FilePath -> Int -> Bool -> Int -> [(Text, FilePath)] -> IO FilePath
-writeConfigWithBaselines includeBaselines directory name repetitions selfPlay timeoutSeconds strategies = do
+writeConfigWithBaselines includeBaselines = writeConfigWith includeBaselines False
+
+-- | 'writeConfig', with or without the development baselines and shared
+-- seeds.
+writeConfigWith
+  :: Bool -> Bool -> FilePath -> FilePath -> Int -> Bool -> Int -> [(Text, FilePath)] -> IO FilePath
+writeConfigWith includeBaselines sharedSeeds directory name repetitions selfPlay timeoutSeconds strategies = do
   entries <-
     mapM
       ( \(identifier, fixture) -> do
@@ -917,6 +1060,7 @@ writeConfigWithBaselines includeBaselines directory name repetitions selfPlay ti
         , "simulate_call_limit" .= simulateCallLimit
         , "include_self_play" .= selfPlay
         , "include_baselines" .= includeBaselines
+        , "shared_seeds" .= sharedSeeds
         , "run_timeout_seconds" .= timeoutSeconds
         , "run_memory_limit_megabytes" .= runMemoryLimitMegabytes
         , "strategies" .= entries
@@ -942,9 +1086,9 @@ writeSeeds directory = do
   pure path
 
 -- | The stop probability that 'writeConfig' writes, as text and as a value.
--- With the test seeds, 2/5 makes the fair fixture's call stop in some runs
--- and run in others ('testRoundRobin' checks this), and its numerator tests
--- that the request carries both parts of the fraction.
+-- With the test seeds and three repetitions, 2/5 makes the fair fixture's call
+-- stop in some runs and run in others ('testRoundRobin' checks this), and its
+-- numerator tests that the request carries both parts of the fraction.
 stopProbabilityText :: Text
 stopProbabilityText = "2/5"
 
@@ -961,19 +1105,27 @@ runMemoryLimitMegabytes = 64
 stopProbability :: Rational
 stopProbability = 2 % 5
 
--- | Whether the first simulate call of the run in the given position of the
--- given match stops, under the seeds that 'writeSeeds' writes.
-firstCallStops :: Int -> BotPosition -> Bool
-firstCallStops identifier position =
+-- | Whether the first simulate call of the run in the given position of a
+-- row's match stops, under the seeds that 'writeSeeds' writes and the given
+-- seeding rule. The seeds come from the row's entrant IDs and repetition, not
+-- from its match ID.
+firstCallStops :: TournamentSeeding -> MatchRow -> BotPosition -> Bool
+firstCallStops seeding row position =
   fst (drawStop (setupStopProbability setup) (seedStopGenerator (setupStopSeed setup)))
   where
     setup =
-      finalRunSetup
+      tournamentRunSetup
         testSeeds
-        MatchConfig
-          { matchId = MatchId (fromIntegral identifier)
-          , matchSimulationDepthStopProbability = stopProbability
-          , matchSimulateCallLimit = simulateCallLimit
+        TournamentMatchConfig
+          { tournamentMatchKey =
+              MatchKey
+                { matchKeyEntrantA = Text.unpack (rowStrategyA row)
+                , matchKeyEntrantB = Text.unpack (rowStrategyB row)
+                , matchKeyRepetition = rowRepetition row
+                }
+          , tournamentMatchSeeding = seeding
+          , tournamentMatchStopProbability = stopProbability
+          , tournamentMatchSimulateCallLimit = simulateCallLimit
           }
         position
     testSeeds =
@@ -1000,6 +1152,7 @@ parseMatchRow =
   withObject "match row" $ \fields ->
     MatchRow
       <$> fields .: "match_id"
+      <*> fields .: "repetition"
       <*> fields .: "strategy_a_id"
       <*> fields .: "strategy_b_id"
       <*> fields .: "status_a"
