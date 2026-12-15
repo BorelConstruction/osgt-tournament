@@ -1,0 +1,188 @@
+# Analysis
+
+Scripts behind the paper's CooperateBot figures, and behind the runs those
+figures read. The run data (configs, copies of programs, results, seeds files)
+stays in the git-excluded `tournaments/` folder; each section names the run
+folder its scripts read and write. Paths are repo-relative. The programs the
+models wrote come from Rebeca's repository, osgt-strategy, which the scripts
+expect cloned next to this one (`../osgt-strategy`).
+
+The Python scripts use only the standard library and run with WSL's python3
+as `python3 -I <script> ...`, except the `plot.py` scripts, which need
+matplotlib (they were run with Windows python). Tournaments run through the
+dev container, as the shell scripts show. Every run below used commit 2805877.
+
+## Shared inputs
+
+These come from earlier runs whose scripts are not in this folder.
+
+- `tournaments/2026-12-07-p-sweep/`: a fresh-seed replicate of the main
+  tournament (Rebeca's `tournaments/003`, renamed `003-main` on her branch
+  `exploration-2026-12`).
+  - `strategies/` holds copies of its 100 programs.
+  - `tournament-p1_6.json` gives its entrant order and settings: p = 1/6,
+    10 repetitions, 1M simulate calls, 5 s, 256 MB, no self-play.
+  - `results-p1_6/` is that run, the control of the ablation below.
+  - `results-p1_6_baselines/` has the same programs with the 7 development
+    baselines (3 repetitions).
+  - `seeds.txt` is the seeds file of every run below. Seeds are keyed by the
+    two entrant IDs and the repetition, so a match between two IDs replays
+    exactly in any run with this file that lists them in the same order.
+- `tournaments/2026-12-07-self-play/features.json`: features of the main
+  tournament's programs. The 31 exploiters are those with
+  `my_defections.cooperate > 0`; each defects against CooperateBot in at least
+  5 of 10 matches.
+
+## cooperatebot-movie: the main tournament with k CooperateBots (2026-12-12)
+
+Figures `cooperatebots.pdf` (fig:cooperatebots) and `cooperatebots-models.pdf`
+(fig:cooperatebots-models). Run folder `tournaments/2026-12-12-cooperatebot-movie/`.
+
+With k CooperateBots added, program x scores (T_x + k S_x)/(990 + 10 k) per
+match. T_x is its total over its 990 matches in the main tournament and S_x
+its total over 10 matches against CooperateBot. This is exact, because a
+CooperateBot changes no other match. FairBot and ExploitBot are reference
+entrants, scored over 1,000 matches against the 100 programs.
+
+1. `bash analysis/cooperatebot-movie/run_movie.sh` writes one config per model
+   (`make_configs.py`: 20 programs and the 7 development baselines) and plays
+   them, about 2 minutes.
+2. From `tournaments/`, `movie.py` writes `out/movie.csv` and `out/programs.csv`
+   and checks that the runs replay the p-sweep's:
+
+       python3 -I ../analysis/cooperatebot-movie/movie.py \
+         ../../osgt-strategy/tournaments/003/results/matches.jsonl \
+         2026-12-12-cooperatebot-movie/results \
+         2026-12-07-p-sweep/results-p1_6/matches.jsonl \
+         2026-12-07-p-sweep/results-p1_6_baselines/matches.jsonl \
+         2026-12-07-self-play/features.json \
+         2026-12-12-exploit-ablation/ablation_table.csv \
+         2026-12-12-cooperatebot-movie/out
+
+   Panel (b) needs the ablation's `ablation_table.csv` (next section).
+3. `python plot.py <out folder> <figure folder>` draws both figures.
+4. `t4_movie.py` rescores everything at T = 4 and prints the crossings (no
+   figure). Its docstring has the command; the output of 2026-12-14 is
+   `2026-12-12-cooperatebot-movie/t4_movie.txt`.
+
+## exploit-ablation: the main tournament's exploiters without their logic (2026-12-12)
+
+Panel (b) of fig:cooperatebots. Run folder `tournaments/2026-12-12-exploit-ablation/`.
+
+`ablated/` holds a hand-written copy of each of the 31 exploiters without its
+exploitation logic; each starts with a comment on what it removed. The rule:
+remove the branch that defects because the opponent was judged exploitable,
+and every simulation only that branch used; keep mirroring, retries,
+cut-off defaults, screens and punish rules; remove the branch from a
+self-model or counter copy too. A copy is entered under its original's ID,
+so it gets the seeds of the same match in the control run.
+
+1. `bash analysis/exploit-ablation/run_ablation.sh` copies the originals and
+   the copies into the run folder, writes the configs (`make_configs.py`:
+   `all` = the 31 copies and the 69 other originals; `oat-<id>` = one copy and
+   the other 30 exploiters) and plays them, about 30 minutes.
+2. `devcontainer exec --workspace-folder . bash analysis/exploit-ablation/check_copies.sh`
+   validates the copies and plays copies and originals against the
+   development baselines; `python3 -I analysis/exploit-ablation/check_report.py tournaments/2026-12-12-exploit-ablation`
+   compares them.
+3. `ablation_report.py` writes `report.txt` and `ablation_table.csv` (each
+   program's gain from losing the logic, with its standard error):
+
+       python3 -I analysis/exploit-ablation/ablation_report.py \
+         tournaments/2026-12-12-exploit-ablation \
+         ../osgt-strategy/tournaments/003/results/matches.jsonl \
+         tournaments/2026-12-07-p-sweep/results-p1_6/matches.jsonl \
+         tournaments/2026-12-07-self-play/features.json
+
+   `table_md.py` prints the table as Markdown; `runtime_by_kind.py` sums
+   match times by kind of pair.
+
+The logic of exploiter x pays for itself once k > 99 g_x / r_x, where g_x is
+its gain per match from losing the logic and r_x the share of its
+CooperateBot matches in which it defects.
+
+## variant-full: the three development variants as full fields (2026-12-14)
+
+Run folder `tournaments/2026-12-14-variant-full/`. Rebeca's three variants
+have 20 programs from each of the five models (osgt-strategy d75cb1f, branch
+`exploration-2026-12`):
+
+| prefix | variant | development |
+|---|---|---|
+| `np` | no-punisher | PunishBot hidden, payoffs as in the tournament (T = 3) |
+| `ep` | more-exploit-payoff | PunishBot shown, models told T = 4 |
+| `npep` | no-punisher-exploit4 | PunishBot hidden, models told T = 4 |
+
+Each variant plays as its own 100-program field, with the main tournament's
+settings, entrant order (the k-th program of each model takes the k-th
+original's slot) and seeds file.
+
+1. `bash analysis/variant-full/run_full.sh` copies the programs and writes the
+   configs (`make_full.py`): each field as six overlapping shards, and each
+   model's 20 programs with the 7 development baselines. It plays them, 8 at
+   a time.
+2. `python3 -I analysis/variant-full/merge_full.py tournaments/2026-12-14-variant-full`
+   merges the shards into `results/<prefix>/matches.jsonl` and checks
+   duplicates, orientation and statuses.
+
+## retrying-fairbot: a FairBot that retries cut-off simulations (2026-12-14)
+
+Run folder `tournaments/2026-12-14-retrying-fairbot/`. `ref-retrying-fair-3.hs`
+is FairBot, except that a simulation that is cut off is tried again, up to
+three attempts in all (the median number among the main tournament's
+programs); it cooperates only if all three are cut off. FairBot cooperates
+whenever its one simulation is cut off, so 1 time in 6 it looks like a sucker
+to an exploiter's test; RetryingFairBot rarely does. It never defects against
+CooperateBot.
+
+1. `bash analysis/retrying-fairbot/run_refs.sh` plays it against every
+   program of the four fields (the main tournament's control and the three
+   variants), one config per field and model (`make_refs.py`), with the
+   p-sweep's seeds file.
+2. `refs_rank.py` ranks it, FairBot, ExploitBot and PunishBot as a 101st
+   entrant in each field at k = 0, with each program's score counting its
+   matches against the extra entrant:
+
+       python3 -I analysis/retrying-fairbot/refs_rank.py tournaments/2026-12-14-variant-full \
+         tournaments/2026-12-07-p-sweep/results-p1_6/matches.jsonl \
+         tournaments/2026-12-12-cooperatebot-movie/results tournaments/2026-12-14-retrying-fairbot
+
+## no-punisher-movie: CooperateBots in the no-punisher world (2026-12-14)
+
+The CooperateBot figure (`cooperatebots-no-punisher.pdf`) for the fields
+whose programs never saw PunishBot: `np`, scored at T = 3, and `npep`,
+scored at T = 4. Every program in both fields is an exploiter, so panel (a)
+has no non-exploiter line. RetryingFairBot is the non-exploiting reference
+there, and the dots mark where the exploiters overtake it; FairBot and
+ExploitBot are drawn as in the main tournament's figure.
+
+1. `movie.py` scores one variant field as k CooperateBots are added, as the
+   main tournament's `movie.py` does, at T = 3 or T = 4 (an exact rescoring:
+   programs cannot read the payoffs). As there, a program's score counts only
+   its field matches, and a reference entrant's its 1,000 matches against the
+   100 programs. The optional last argument adds RetryingFairBot. From the
+   repository root:
+
+       python3 -I analysis/no-punisher-movie/movie.py tournaments/2026-12-14-variant-full np 3 \
+         tournaments/2026-12-14-no-punisher-movie/out tournaments/2026-12-14-retrying-fairbot
+       python3 -I analysis/no-punisher-movie/movie.py tournaments/2026-12-14-variant-full npep 4 \
+         tournaments/2026-12-14-no-punisher-movie/out tournaments/2026-12-14-retrying-fairbot
+
+2. The ablation: `ablated/<prefix>/` holds the copies of all 200 programs,
+   made by the rule of the main tournament's ablation. `check_copy.sh`
+   checks one copy while it is written. (`sample.txt` lists a random 40 that
+   were written first.) `run_ablation.sh` copies them into
+   `tournaments/2026-12-14-no-punisher-ablation/`, writes the configs
+   (`make_ablation.py`: runs that cover every copy against every other
+   original exactly once, and each model's copies with the development
+   baselines), validates the copies and plays the runs.
+3. `ablation_report.py` gives each exploiter's gain g_x from losing its logic
+   and its break-even k_x = 990 g_x / (S_x - S'_x), where S'_x is the copy's
+   total against CooperateBot (at T = 3, 99 g_x / r_x as above):
+
+       python3 -I analysis/no-punisher-movie/ablation_report.py tournaments/2026-12-14-no-punisher-ablation tournaments/2026-12-14-variant-full np 3 tournaments/2026-12-14-no-punisher-movie/out
+       python3 -I analysis/no-punisher-movie/ablation_report.py tournaments/2026-12-14-no-punisher-ablation tournaments/2026-12-14-variant-full npep 4 tournaments/2026-12-14-no-punisher-movie/out
+
+4. `python plot.py <out folder> <figure folder>` draws the figure: (a) the np
+   field at T = 3, (b) how many exploiters' logic pays for itself, at T = 3
+   (np) and T = 4 (npep).
