@@ -17,11 +17,16 @@ written with PunishBot hidden from development:
       ablation_report.py: the np field at T = 3 and the npep field (told
       T = 4) at T = 4. An exploiter's logic pays once k exceeds its
       break-even k_x = 990 g_x / (S_x - S'_x) (see ablation_report.py).
-Figure 2 (<name>-models.pdf): each model's mean payoff per match in the np
-field at T = 3, in the style of the main tournament's cooperatebots-models.pdf.
+Figure 1 is cooperatebots-np.pdf. Figure 2, cooperatebots-models-np.pdf, is
+each model's mean payoff per match in the np field at T = 3, in the style of
+the original tournament's per-model figure. These are the file names the
+paper uses (fig:cooperatebots, fig:cooperatebots-models) since the np field
+became its main tournament on 2026-12-14. The paper's Overleaf project is
+shared and keeps old uploads, so a changed figure always gets a file name the
+project has never used.
 
 Usage: python plot.py <folder with movie.py's and ablation_report.py's CSVs>
-                      <output folder> [figure name]
+                      <output folder>
 Run with Windows python and matplotlib, as the main tournament's plot.py.
 Without the ablation CSVs, panel (b) says so and stays empty (a draft).
 """
@@ -36,7 +41,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 src, dst = Path(sys.argv[1]), Path(sys.argv[2])
-name = sys.argv[3] if len(sys.argv) > 3 else "cooperatebots-no-punisher"
+name, models_name = "cooperatebots-np", "cooperatebots-models-np"
 dst.mkdir(parents=True, exist_ok=True)
 K = list(range(0, 41))
 FAIR, EXPLOITBOT = "baseline-fair", "baseline-exploit"
@@ -197,9 +202,9 @@ ax.set_ylabel("mean payoff per match")
 ax.set_title("Scores by model as CooperateBots are added, $T = 3$", loc="left",
              color=INK, fontsize=8)
 ax.legend(loc="upper left", frameon=False, fontsize=6.8, labelcolor=INK)
-fig2.savefig(dst / f"{name}-models.pdf", bbox_inches="tight")
-fig2.savefig(dst / f"{name}-models.png", bbox_inches="tight", dpi=200)
+fig2.savefig(dst / f"{models_name}.pdf", bbox_inches="tight")
+fig2.savefig(dst / f"{models_name}.png", bbox_inches="tight", dpi=200)
 for k in (0, 10, 20, 30, 40):
     order = sorted(models, key=lambda m: -float(movie_rows[k][m[0]]))
     print(f"k = {k:2}: " + ", ".join(f"{label} {float(movie_rows[k][m]):.3f}" for m, label, _ in order))
-print("wrote", dst / f"{name}-models.pdf")
+print("wrote", dst / f"{models_name}.pdf")

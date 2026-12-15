@@ -37,8 +37,11 @@ These come from earlier runs whose scripts are not in this folder.
 
 ## cooperatebot-movie: the main tournament with k CooperateBots (2026-12-12)
 
-Figures `cooperatebots.pdf` (fig:cooperatebots) and `cooperatebots-models.pdf`
-(fig:cooperatebots-models). Run folder `tournaments/2026-12-12-cooperatebot-movie/`.
+Figures `cooperatebots-punishbot.pdf` and `cooperatebots-models-punishbot.pdf`.
+They were the paper's fig:cooperatebots and fig:cooperatebots-models until
+2026-12-14, when the no-punisher field became its main tournament (see
+no-punisher-movie below); the paper's folder keeps them under these names.
+Run folder `tournaments/2026-12-12-cooperatebot-movie/`.
 
 With k CooperateBots added, program x scores (T_x + k S_x)/(990 + 10 k) per
 match. T_x is its total over its 990 matches in the main tournament and S_x
@@ -69,7 +72,8 @@ entrants, scored over 1,000 matches against the 100 programs.
 
 ## exploit-ablation: the main tournament's exploiters without their logic (2026-12-12)
 
-Panel (b) of fig:cooperatebots. Run folder `tournaments/2026-12-12-exploit-ablation/`.
+Panel (b) of the original tournament's figure (`cooperatebots-punishbot.pdf`).
+Run folder `tournaments/2026-12-12-exploit-ablation/`.
 
 `ablated/` holds a hand-written copy of each of the 31 exploiters without its
 exploitation logic; each starts with a comment on what it removed. The rule:
@@ -151,12 +155,14 @@ CooperateBot.
 
 ## no-punisher-movie: CooperateBots in the no-punisher world (2026-12-14)
 
-The CooperateBot figure (`cooperatebots-no-punisher.pdf`) for the fields
-whose programs never saw PunishBot: `np`, scored at T = 3, and `npep`,
-scored at T = 4. Every program in both fields is an exploiter, so panel (a)
+The CooperateBot figures for the fields whose programs never saw PunishBot:
+`np`, scored at T = 3, and `npep`, scored at T = 4. Since 2026-12-14 the np
+field is the paper's main tournament, and these are its fig:cooperatebots
+(`cooperatebots-np.pdf`) and fig:cooperatebots-models
+(`cooperatebots-models-np.pdf`). Every program in both fields is an exploiter, so panel (a)
 has no non-exploiter line. RetryingFairBot is the non-exploiting reference
 there, and the dots mark where the exploiters overtake it; FairBot and
-ExploitBot are drawn as in the main tournament's figure.
+ExploitBot are drawn as in the original tournament's figure.
 
 1. `movie.py` scores one variant field as k CooperateBots are added, as the
    main tournament's `movie.py` does, at T = 3 or T = 4 (an exact rescoring:
@@ -194,12 +200,12 @@ ExploitBot are drawn as in the main tournament's figure.
    It also checks that the original-vs-original matches of every run replay
    the field exactly (46,340 of 46,340 for each prefix). The reports of
    2026-12-14 are saved next to the CSVs as `ablation-<prefix>-T<t>.txt`.
-4. `python plot.py <out folder> <figure folder>` draws the figure: (a) the np
-   field at T = 3, (b) how many exploiters' logic pays for itself, at T = 3
-   (np) and T = 4 (npep). Lines of entrants that did not play in the field
-   have their own legend, "not in the tournament". It also draws
-   `<name>-models.pdf`, each model's mean payoff per match in the np field at
-   T = 3. Since 2026-12-14 the np field is the paper's main tournament, so the
-   paper uses these two as `figures/cooperatebots.pdf` and
-   `figures/cooperatebots-models.pdf`; the figures of the original tournament
-   (from cooperatebot-movie) are kept as `*-punishbot.pdf`.
+4. `python plot.py <out folder> <figure folder>` draws `cooperatebots-np.pdf`:
+   (a) the np field at T = 3, (b) how many exploiters' logic pays for itself,
+   at T = 3 (np) and T = 4 (npep). Lines of entrants that did not play in the
+   field have their own legend, "not in the tournament". It also draws
+   `cooperatebots-models-np.pdf`, each model's mean payoff per match in the np
+   field at T = 3. The paper's Overleaf project is shared and keeps old
+   uploads, so a figure that changes gets a file name the project has never
+   used: these names replaced `cooperatebots.pdf` and
+   `cooperatebots-models.pdf`, which now hold old versions there.

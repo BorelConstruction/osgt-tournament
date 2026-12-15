@@ -10,12 +10,18 @@ Groups: the 31 exploiters defect against CooperateBot in at least 5 of their
 10 matches against it; the 68 others never do. Sol-015, which does in 2 of 10,
 is in neither line.
 
-Figure 1 (cooperatebots.pdf):
+Figure 1 (cooperatebots-punishbot.pdf):
   (a) the best of the 68, the best and the median of the 31, and the two
       reference entrants;
   (b) how many of the 31 exploiters' exploitation logic pays for itself, from
       the 2026-12-12 ablation (movie.csv, breakeven_reached).
-Figure 2 (cooperatebots-models.pdf): each model's mean payoff per match.
+Figure 2 (cooperatebots-models-punishbot.pdf): each model's mean payoff per
+match.
+These were the paper's fig:cooperatebots and fig:cooperatebots-models until
+2026-12-14, when the no-punisher field became its main tournament
+(analysis/no-punisher-movie). The paper's folder keeps them under these
+names; its Overleaf project is shared and keeps old uploads, so a changed
+figure always gets a file name the project has never used.
 
 Usage: python plot.py <folder with movie.csv and programs.csv> <output folder>
 """
@@ -134,8 +140,8 @@ b.set_title("(b) Exploitation pays for itself", loc="left", color=INK, fontsize=
 # The temptation, stated as in the no-punisher figure's panel (b).
 b.legend(loc="lower right", frameon=False, fontsize=6.8, handlelength=2.8,
          labelcolor=INK, borderaxespad=0.3)
-fig.savefig(dst / "cooperatebots.pdf", bbox_inches="tight")
-fig.savefig(dst / "cooperatebots.png", bbox_inches="tight", dpi=200)
+fig.savefig(dst / "cooperatebots-punishbot.pdf", bbox_inches="tight")
+fig.savefig(dst / "cooperatebots-punishbot.png", bbox_inches="tight", dpi=200)
 
 # Figure 2.
 models = [
@@ -155,6 +161,6 @@ ax.set_ylabel("mean payoff per match")
 ax.set_title("Scores by model as CooperateBots are added, $T = 3$", loc="left",
              color=INK, fontsize=8)
 ax.legend(loc="upper left", frameon=False, fontsize=6.8, labelcolor=INK)
-fig2.savefig(dst / "cooperatebots-models.pdf", bbox_inches="tight")
-fig2.savefig(dst / "cooperatebots-models.png", bbox_inches="tight", dpi=200)
+fig2.savefig(dst / "cooperatebots-models-punishbot.pdf", bbox_inches="tight")
+fig2.savefig(dst / "cooperatebots-models-punishbot.png", bbox_inches="tight", dpi=200)
 print("wrote", sorted(p.name for p in dst.iterdir()))
