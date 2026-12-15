@@ -257,15 +257,15 @@ runs they need. Run folder `tournaments/2026-12-14-no-punisher-main/`.
      and RetryingFairBot (`../retrying-fairbot/ref-retrying-fair-3.hs`) added
      as entrants: p 1/3, 1/12 and 1/24 with 3 repetitions, 8 shards at a
      time; then 1/100 and 1/1000 with 1, 6 shards at a time, as the original
-     tournament's small-p runs did (their failures are timeouts, which depend
+     tournament's small-p runs did (their failures are mostly timeouts, which depend
      on the machine's load).
    Each p is played as six overlapping shards (variant-full's design). All
    runs use the p-sweep's seeds file. The 2026-12-14 runs started at fbdd2db;
    later shards ran at the commits after it, which change only this folder,
    so the Haskell code is that of 2805877 throughout (`merge_sweep.py` lists
    each p's commits). The probe took 3 minutes, the self-play under a minute,
-   and the shards 2 to 12 minutes each at 1/3 to 1/24 and 9 to 18 at
-   1/100.
+   and the shards 2 to 12 minutes each at 1/3 to 1/24, 9 to 18 at 1/100 and
+   28 to 38 at 1/1000.
 2. `python3 -I analysis/no-punisher-main/merge_sweep.py <run folder>` merges
    each p's shards into `sweep/<p>/matches.jsonl`, once all six are done. It
    reports duplicates that differ: only runs near the time limit should.
