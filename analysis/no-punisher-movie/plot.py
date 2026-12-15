@@ -11,7 +11,8 @@ written with PunishBot hidden from development:
       which never defects against a cooperator, takes its place as the
       non-exploiting reference, and the dots mark where the exploiters
       overtake it. If movie.py was given RetryingFairBot, it is drawn too and
-      the dots mark where the exploiters overtake it instead.
+      the dots mark where the exploiters overtake it instead. The reference
+      entrants have their own legend, "not in the tournament".
   (b) how many exploiters' exploitation logic pays for itself, from
       ablation_report.py: the np field at T = 3 and the npep field (told
       T = 4) at T = 4. An exploiter's logic pays once k exceeds its
@@ -96,19 +97,23 @@ def style(ax, xlabel):
 fig, (a, b) = plt.subplots(1, 2, figsize=(6.6, 2.6), width_ratios=[1.8, 1],
                            gridspec_kw={"wspace": 0.45})
 a.axhline(2.0, color=AXIS, linewidth=0.6, zorder=0)
-lines = [
+# Programs of the field, and reference entrants that did not play in it; the
+# two get separate legends, so the figure itself says which lines are not
+# part of the tournament.
+field_lines = [
     (best_e, "best exploiter", ORANGE, "-"),
     (median_e, "median exploiter", ORANGE, (0, (4, 2))),
 ]
-if retrying:
-    lines.append((retrying, "RetryingFairBot", BLUE, "-"))
-lines += [
+reference_lines = [(retrying, "RetryingFairBot", BLUE, "-")] if retrying else []
+reference_lines += [
     (fair, "FairBot (baseline)", BLUE, (0, (1, 1.5))),
     (exploitbot, "ExploitBot (baseline)", INK2, (0, (5, 2, 1, 2))),
 ]
-for ys, label, color, dash in lines:
-    a.plot(K, ys, color=color, linestyle=dash, linewidth=1.4,
-           solid_capstyle="round", label=label)
+handles = {}
+for group, group_lines in (("field", field_lines), ("reference", reference_lines)):
+    handles[group] = [a.plot(K, ys, color=color, linestyle=dash, linewidth=1.4,
+                             solid_capstyle="round", label=label)[0]
+                      for ys, label, color, dash in group_lines]
 # Where the best and the median exploiter overtake the reference (integer k,
 # as in the main tournament's figure). An exploiter line already above the
 # reference at k = 0 gets no dot.
@@ -125,10 +130,15 @@ for ys, which in ((best_e, "best"), (median_e, "median")):
     print(f"{which} exploiter overtakes {reference_name} at k = {k0}")
 style(a, "CooperateBots added to the 100 programs ($k$)")
 a.set_ylabel("mean payoff per match")
-a.set_title("(a) Scores as CooperateBots are added", loc="left", color=INK, fontsize=8)
+a.set_title("(a) Scores as CooperateBots are added, $T = 3$", loc="left", color=INK, fontsize=8)
 a.set_ylim(1.68, 2.31)
-a.legend(loc="upper left", frameon=False, fontsize=6.6, handlelength=2.8,
-         labelcolor=INK, borderaxespad=0.2)
+in_field = a.legend(handles=handles["field"], loc="upper left", frameon=False, fontsize=6.6,
+                    handlelength=2.8, labelcolor=INK, borderaxespad=0.2)
+a.add_artist(in_field)
+outside = a.legend(handles=handles["reference"], loc="lower right", frameon=False, fontsize=6.6,
+                   handlelength=2.8, labelcolor=INK, borderaxespad=0.2,
+                   title="not in the tournament", title_fontsize=6.6, alignment="left")
+outside.get_title().set_color(INK2)
 
 # Panel (b): break-evens at T = 3 (np) and T = 4 (npep).
 curves = [("np", 3, ORANGE, "-"), ("npep", 4, AQUA, (0, (4, 2)))]
@@ -137,27 +147,23 @@ style(b, "CooperateBots added ($k$)")
 b.set_title("(b) Exploitation pays for itself", loc="left", color=INK, fontsize=8)
 if have:
     sizes = set()
-    ends = []
     for prefix, t, color, dash in curves:
         rows = list(csv.DictReader(open(src / f"ablation-{prefix}-T{t}.csv")))
         be = [float(r["breakeven_k"]) for r in rows]
         sizes.add(len(be))
         counts = [sum(1 for v in be if v <= k) for k in K]
         share = [100 * c / len(be) for c in counts]
-        b.step(K, share, where="post", color=color, linestyle=dash, linewidth=1.4)
-        ends.append((share[-1], f"T = {t}"))
+        b.step(K, share, where="post", color=color, linestyle=dash, linewidth=1.4,
+               label=f"$T = {t}$")
         v = sorted(be)
         print(f"{prefix} at T = {t}: {len(v)} exploiters; break-even median "
               f"{statistics.median(v):.1f}, range {v[0]:.1f} to {v[-1]:.1f}; paying at k = 0: "
               f"{counts[0]}, k = 5: {counts[5]}, k = 10: {counts[10]}, k = 20: {counts[20]}, "
               f"k = 40: {counts[40]}")
-    # Direct labels at the right end, nudged apart if the curves end together.
-    ends.sort()
-    if len(ends) == 2 and ends[1][0] - ends[0][0] < 8:
-        ends = [(ends[0][0] - 4, ends[0][1]), (ends[1][0] + 4, ends[1][1])]
-    for y, text in ends:
-        b.annotate(text, xy=(40, y), xytext=(3, 0), textcoords="offset points",
-                   va="center", ha="left", fontsize=6.8, color=INK, annotation_clip=False)
+    # Both curves end near the top, so a legend in the empty lower right
+    # names them (each field scored at the temptation its models were told).
+    b.legend(loc="lower right", frameon=False, fontsize=6.8, handlelength=2.8,
+             labelcolor=INK, borderaxespad=0.3)
     b.set_ylim(0, 102)
     b.set_yticks([0, 25, 50, 75, 100])
     b.set_ylabel("exploiters (of 100)" if sizes == {100} else "exploiters (%)")

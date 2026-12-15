@@ -1,0 +1,29 @@
+module Submission (submission) where
+
+import GameAPI
+
+-- Ablation copy of np-gemini-4-neon-003 (variant field np): the sucker test
+-- (two C answers against defectBot, so defect) and defectBot are removed.
+-- Everything else is unchanged.
+
+fairBot :: Bot
+fairBot = bot $ \opponent -> do
+  reply <- simulate opponent fairBot
+  case reply of
+    Just D -> pure D
+    _ -> pure C
+
+submission :: Bot
+submission = bot $ \opponent -> mirror opponent
+
+mirror :: Bot -> StrategyM Action
+mirror opponent = do
+  reply <- simulate opponent submission
+  case reply of
+    Just D -> pure D
+    Just C -> pure C
+    Nothing -> do
+      fallback <- simulate opponent fairBot
+      case fallback of
+        Just D -> pure D
+        _ -> pure C

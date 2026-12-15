@@ -130,12 +130,17 @@ covered = Counter()
 copy_cb, copy_vs = Counter(), defaultdict(lambda: [0, 0, 0])
 replay_same = replay_total = copy_copy = 0
 statuses, failed, commits, run_status = Counter(), Counter(), Counter(), Counter()
+compile_problems = set()
 for cfg in sorted(cfg_dir.glob("*.json")):
     config = json.loads(cfg.read_text())
     is_copy = {e["id"]: "/ablated/" in e["path"] for e in config["strategies"]}
     res = run / "results" / prefix / cfg.stem
     summary = json.loads((res / "summary.json").read_text())
     run_status[summary.get("status")] += 1
+    for s in summary["strategies"]:
+        if s["compile_status"] != "accepted" or s["compile_diagnostics"]:
+            compile_problems.add((s["id"], "copy" if is_copy[s["id"]] else "original",
+                                  s["compile_status"]))
     commits[(summary["code_version"] or {}).get("git_commit", "?")[:7]
             + ("+dirty" if (summary["code_version"] or {}).get("uncommitted_changes") else "")] += 1
     assert summary["completed_matches"] == summary["planned_matches"], cfg.stem
@@ -203,6 +208,7 @@ with open(out_dir / f"ablation-{prefix}-T{temptation}.csv", "w", newline="") as 
 # Report.
 print(f"== Ablation of the {prefix} field, scored at T = {temptation}: {len(copies)} copies")
 print(f"runs: {sum(run_status.values())} with statuses {dict(run_status)}; code versions {dict(commits)}")
+print(f"check: entrants not compiled cleanly in any run: {sorted(compile_problems) or 'none'}")
 print(f"run outcomes in all runs: {dict(statuses)}")
 if failed:
     print("failed runs (program, kind, status: count):",

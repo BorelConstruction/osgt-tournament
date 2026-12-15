@@ -10,7 +10,9 @@ expect cloned next to this one (`../osgt-strategy`).
 The Python scripts use only the standard library and run with WSL's python3
 as `python3 -I <script> ...`, except the `plot.py` scripts, which need
 matplotlib (they were run with Windows python). Tournaments run through the
-dev container, as the shell scripts show. Every run below used commit 2805877.
+dev container, as the shell scripts show. Every run below used commit 2805877,
+except the no-punisher ablation, which ran at f4e24ab: the same Haskell code,
+plus this folder.
 
 ## Shared inputs
 
@@ -169,13 +171,19 @@ ExploitBot are drawn as in the main tournament's figure.
          tournaments/2026-12-14-no-punisher-movie/out tournaments/2026-12-14-retrying-fairbot
 
 2. The ablation: `ablated/<prefix>/` holds the copies of all 200 programs,
-   made by the rule of the main tournament's ablation. `check_copy.sh`
-   checks one copy while it is written. (`sample.txt` lists a random 40 that
-   were written first.) `run_ablation.sh` copies them into
+   made by the rule of the main tournament's ablation and extended to the
+   variants' tests (`judgment-calls.md` lists the calls). Each copy starts with a
+   comment on what it removed. `check_copy.sh` checks one copy while it is
+   written. (`sample.txt` lists a random 40 that were written first.)
+   `run_ablation.sh [run folder] [prefix ...]` copies them into
    `tournaments/2026-12-14-no-punisher-ablation/`, writes the configs
    (`make_ablation.py`: runs that cover every copy against every other
    original exactly once, and each model's copies with the development
-   baselines), validates the copies and plays the runs.
+   baselines), validates the copies and plays the runs, 8 at a time. Each
+   prefix took about 30 minutes on 8 cores. (The 2026-12-14 runs used the
+   version in f4e24ab, whose validation step skipped every copy because of a
+   `shift 2`; the copies had been validated by `check_copy.sh`, and every
+   tournament compiled them cleanly, which `ablation_report.py` checks.)
 3. `ablation_report.py` gives each exploiter's gain g_x from losing its logic
    and its break-even k_x = 990 g_x / (S_x - S'_x), where S'_x is the copy's
    total against CooperateBot (at T = 3, 99 g_x / r_x as above):
@@ -183,6 +191,10 @@ ExploitBot are drawn as in the main tournament's figure.
        python3 -I analysis/no-punisher-movie/ablation_report.py tournaments/2026-12-14-no-punisher-ablation tournaments/2026-12-14-variant-full np 3 tournaments/2026-12-14-no-punisher-movie/out
        python3 -I analysis/no-punisher-movie/ablation_report.py tournaments/2026-12-14-no-punisher-ablation tournaments/2026-12-14-variant-full npep 4 tournaments/2026-12-14-no-punisher-movie/out
 
+   It also checks that the original-vs-original matches of every run replay
+   the field exactly (46,340 of 46,340 for each prefix). The reports of
+   2026-12-14 are saved next to the CSVs as `ablation-<prefix>-T<t>.txt`.
 4. `python plot.py <out folder> <figure folder>` draws the figure: (a) the np
    field at T = 3, (b) how many exploiters' logic pays for itself, at T = 3
-   (np) and T = 4 (npep).
+   (np) and T = 4 (npep). Lines of entrants that did not play in the field
+   have their own legend, "not in the tournament".
