@@ -264,7 +264,7 @@ runs they need. Run folder `tournaments/2026-12-14-no-punisher-main/`.
    later shards ran at the commits after it, which change only this folder,
    so the Haskell code is that of 2805877 throughout (`merge_sweep.py` lists
    each p's commits). The probe took 3 minutes, the self-play under a minute,
-   and the shards 2 to 12 minutes each at 1/3 to 1/24 and about 9 to 17 at
+   and the shards 2 to 12 minutes each at 1/3 to 1/24 and 9 to 18 at
    1/100.
 2. `python3 -I analysis/no-punisher-main/merge_sweep.py <run folder>` merges
    each p's shards into `sweep/<p>/matches.jsonl`, once all six are done. It
