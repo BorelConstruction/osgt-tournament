@@ -17,6 +17,8 @@ written with PunishBot hidden from development:
       ablation_report.py: the np field at T = 3 and the npep field (told
       T = 4) at T = 4. An exploiter's logic pays once k exceeds its
       break-even k_x = 990 g_x / (S_x - S'_x) (see ablation_report.py).
+Figure 2 (<name>-models.pdf): each model's mean payoff per match in the np
+field at T = 3, in the style of the main tournament's cooperatebots-models.pdf.
 
 Usage: python plot.py <folder with movie.py's and ablation_report.py's CSVs>
                       <output folder> [figure name]
@@ -67,7 +69,7 @@ retrying = [score(RFB, k) for k in K] if RFB in total else None
 reference, reference_name = (retrying, "RetryingFairBot") if retrying else (fair, "FairBot")
 
 INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
-BLUE, ORANGE, AQUA = "#257de0", "#f47230", "#00b894"
+BLUE, ORANGE, AQUA, YELLOW, MAGENTA = "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"
 plt.rcParams.update({
     "font.family": "DejaVu Sans",
     "font.size": 7.5,
@@ -174,3 +176,30 @@ else:
 fig.savefig(dst / f"{name}.pdf", bbox_inches="tight")
 fig.savefig(dst / f"{name}.png", bbox_inches="tight", dpi=200)
 print("wrote", dst / f"{name}.pdf")
+
+# Figure 2: each model's mean payoff per match in the np field at T = 3, in
+# the style of the main tournament's cooperatebots-models.pdf.
+movie_rows = list(csv.DictReader(open(src / "movie-np-T3.csv")))
+models = [
+    ("claude-opus-5-5", "Claude Opus 5.5", BLUE),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5", ORANGE),
+    ("gpt-6-astra", "GPT-6 Astra", AQUA),
+    ("gpt-6.1-sol", "GPT-6.1 Sol", YELLOW),
+    ("gemini-4-neon", "Gemini 4 Neon", MAGENTA),
+]
+fig2, ax = plt.subplots(figsize=(4.2, 2.6))
+ax.axhline(2.0, color=AXIS, linewidth=0.6, zorder=0)
+for model, label, color in models:
+    ax.plot(K, [float(r[model]) for r in movie_rows], color=color, linewidth=1.4,
+            solid_capstyle="round", label=label)
+style(ax, "CooperateBots added to the 100 programs ($k$)")
+ax.set_ylabel("mean payoff per match")
+ax.set_title("Scores by model as CooperateBots are added, $T = 3$", loc="left",
+             color=INK, fontsize=8)
+ax.legend(loc="upper left", frameon=False, fontsize=6.8, labelcolor=INK)
+fig2.savefig(dst / f"{name}-models.pdf", bbox_inches="tight")
+fig2.savefig(dst / f"{name}-models.png", bbox_inches="tight", dpi=200)
+for k in (0, 10, 20, 30, 40):
+    order = sorted(models, key=lambda m: -float(movie_rows[k][m[0]]))
+    print(f"k = {k:2}: " + ", ".join(f"{label} {float(movie_rows[k][m]):.3f}" for m, label, _ in order))
+print("wrote", dst / f"{name}-models.pdf")

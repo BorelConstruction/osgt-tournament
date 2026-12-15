@@ -152,6 +152,8 @@ for name, label, color in models:
             solid_capstyle="round", label=label)
 style(ax, "CooperateBots added to the 100 programs ($k$)")
 ax.set_ylabel("mean payoff per match")
+ax.set_title("Scores by model as CooperateBots are added, $T = 3$", loc="left",
+             color=INK, fontsize=8)
 ax.legend(loc="upper left", frameon=False, fontsize=6.8, labelcolor=INK)
 fig2.savefig(dst / "cooperatebots-models.pdf", bbox_inches="tight")
 fig2.savefig(dst / "cooperatebots-models.png", bbox_inches="tight", dpi=200)
