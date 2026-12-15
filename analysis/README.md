@@ -1,18 +1,25 @@
 # Analysis
 
-Scripts behind the paper's CooperateBot figures, and behind the runs those
-figures read. The run data (configs, copies of programs, results, seeds files)
-stays in the git-excluded `tournaments/` folder; each section names the run
-folder its scripts read and write. Paths are repo-relative. The programs the
+Scripts behind the paper's numbers (the CooperateBot figures, the main
+tournament's Results and the comparison of development conditions), and behind
+the runs they read. The run data (configs, copies of programs, results, seeds
+files) stays in the git-excluded `tournaments/` folder; each section names the
+run folder its scripts read and write. Paths are repo-relative. The programs the
 models wrote come from Rebeca's repository, osgt-strategy, which the scripts
 expect cloned next to this one (`../osgt-strategy`).
+
+Since 2026-12-14 the paper's main tournament is the no-punisher field (`np`,
+see variant-full and no-punisher-main). Sections written before that date call
+the field of Rebeca's `tournaments/003` the main tournament; the paper now
+calls it the original tournament.
 
 The Python scripts use only the standard library and run with WSL's python3
 as `python3 -I <script> ...`, except the `plot.py` scripts, which need
 matplotlib (they were run with Windows python). Tournaments run through the
 dev container, as the shell scripts show. Every run below used commit 2805877,
-except the no-punisher ablation, which ran at f4e24ab: the same Haskell code,
-plus this folder.
+except the no-punisher ablation, which ran at f4e24ab, and the no-punisher-main
+runs, which ran at fbdd2db and later commits: the same Haskell code, plus this
+folder.
 
 ## Shared inputs
 
@@ -130,6 +137,25 @@ original's slot) and seeds file.
 2. `python3 -I analysis/variant-full/merge_full.py tournaments/2026-12-14-variant-full`
    merges the shards into `results/<prefix>/matches.jsonl` and checks
    duplicates, orientation and statuses.
+3. `full_2x2.py` compares the four sets of programs (the three variants, and
+   the original tournament's programs in the p-sweep's fresh 1/6 control):
+   CooperateBot exploiters per model, outcome shares, each field's mean
+   payoff at T = 3 and T = 4 with bootstrap intervals over programs, the
+   effects between cells, and the leaders (the paper's app:development). The
+   output of 2026-12-14 is `full_2x2.txt` in the run folder:
+
+       python3 -I analysis/variant-full/full_2x2.py tournaments/2026-12-14-variant-full \
+         tournaments/2026-12-07-p-sweep/results-p1_6/matches.jsonl \
+         tournaments/2026-12-12-cooperatebot-movie/results tournaments/2026-12-13-variant-swap
+
+4. `python3 -I analysis/variant-full/common_field.py ../osgt-strategy` scores
+   each variant's programs only against the 100 original programs, from
+   Rebeca's mixed tournaments 006-008 (osgt-strategy d75cb1f), so that all
+   groups face the same opponents (output `common_field.txt` in the run
+   folder).
+5. `python3 -I analysis/variant-full/punish_mentions.py` counts the models'
+   strategy descriptions that mention punishment in the four development
+   conditions; it reads `~/code/osgt-strategy/runs`.
 
 ## retrying-fairbot: a FairBot that retries cut-off simulations (2026-12-14)
 
@@ -209,3 +235,56 @@ ExploitBot are drawn as in the original tournament's figure.
    uploads, so a figure that changes gets a file name the project has never
    used: these names replaced `cooperatebots.pdf` and
    `cooperatebots-models.pdf`, which now hold old versions there.
+
+## no-punisher-main: the main tournament's numbers (2026-12-14)
+
+Since 2026-12-14 the paper's main tournament is the no-punisher field (`np`
+in variant-full): 100 programs, 20 per model, written with PunishBot removed
+from the development baselines and the prompt otherwise unchanged, played with
+the settings and seeds file of the p-sweep's fresh 1/6 control. This folder
+holds the scripts behind the main tournament's numbers in the paper's Results
+outside the CooperateBot section (that one is no-punisher-movie), and the
+runs they need. Run folder `tournaments/2026-12-14-no-punisher-main/`.
+
+1. `bash analysis/no-punisher-main/run_runs.sh` writes the configs
+   (`make_runs.py`) and plays, in order:
+   - the no-answer probe: the field at stop probability 1/1, so every
+     simulate call returns Nothing; a run's simulate calls are then the calls
+     the program makes before it decides without any answer;
+   - each program's self-play: the program alone with self-play on, 20
+     repetitions;
+   - a stop-probability sweep of the field with FairBot (`plain-mirror.hs`)
+     and RetryingFairBot (`../retrying-fairbot/ref-retrying-fair-3.hs`) added
+     as entrants: p 1/3, 1/12 and 1/24 with 3 repetitions, 8 shards at a
+     time; then 1/100 and 1/1000 with 1, 6 shards at a time, as the original
+     tournament's small-p runs did (their failures are timeouts, which depend
+     on the machine's load).
+   Each p is played as six overlapping shards (variant-full's design). All
+   runs use the p-sweep's seeds file. The 2026-12-14 runs started at fbdd2db;
+   later shards ran at the commits after it, which change only this folder,
+   so the Haskell code is that of 2805877 throughout (`merge_sweep.py` lists
+   each p's commits). The probe took 3 minutes, the self-play under a minute,
+   and the shards 2 to 12 minutes each at 1/3 to 1/24 and about 9 to 17 at
+   1/100.
+2. `python3 -I analysis/no-punisher-main/merge_sweep.py <run folder>` merges
+   each p's shards into `sweep/<p>/matches.jsonl`, once all six are done. It
+   reports duplicates that differ: only runs near the time limit should.
+
+The reports (`<full>` is `tournaments/2026-12-14-variant-full`, `<run>` the
+run folder; all `python3 -I analysis/no-punisher-main/<script>`):
+
+| script | arguments | paper numbers |
+|---|---|---|
+| `headline.py` | `<full> [resamples]` | the winner, ties and the top 12; first place when the repetitions are resampled; outcome counts; how defections fared; exploiters (Definition 1) |
+| `models.py` | `<full>` | model means, permutation tests between models, the split of each mean into gains and losses, head to head |
+| `same_model.py` | `<matches.jsonl> [<classes.json>\|- [shuffles]]` | the same-model excess over a logistic fit with one term per program, with a label-shuffle p; with classes, net of class-pair terms. On the original tournament's matches with its E/P/N classes it reproduces the earlier +2.77 and +1.15 points |
+| `features.py` | `<run> <full>` | `features.json`: each program's field counts, behaviour against the development baselines, probe results and self-play |
+| `probe_report.py` | `<run>` | what programs do when no simulation answers |
+| `selfplay_report.py` | `<run> <full>` | self-play |
+| `sweep_report.py` | `<run> <full> tournaments/2026-12-14-retrying-fairbot` | the sweep: leaders, programs above mutual cooperation, failed runs, FairBot and RetryingFairBot as entrants, rank correlations and their noise ceiling |
+| `rescore.py` | `<full>` | the field under the payoffs (0,1,2,4) and Axelrod's (0,1,3,5); simulate calls per run |
+
+The quick class check in the paper's same-model note used, as each program's
+class, its action in the probe (cooperate or defect when nothing answers):
+`python3 -I analysis/no-punisher-main/probe_classes.py <run>/features.json > classes.json`,
+then `same_model.py <full>/results/np/matches.jsonl classes.json`.

@@ -24,8 +24,9 @@ for folder in sorted((here / "sweep").iterdir(), key=lambda f: int(f.name.split(
     statuses = collections.Counter()
     commits = set()
     shards = sorted((folder / "results").glob("shard-*")) if (folder / "results").exists() else []
-    if len(shards) != 6:
-        print(f"{folder.name}: {len(shards)} of 6 shards present, skipped")
+    finished = [s for s in shards if (s / "summary.json").exists()]
+    if len(finished) != 6:
+        print(f"{folder.name}: {len(finished)} of 6 shards finished, skipped")
         continue
     for shard in shards:
         summary = json.loads((shard / "summary.json").read_text())
